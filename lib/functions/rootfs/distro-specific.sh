@@ -124,7 +124,7 @@ function fetch_distro_keyring() {
 		bookworm | trixie | forky | sid)
 			distro="debian"
 			;;
-		noble | resolute)
+		noble | resolute | stonking)
 			distro="ubuntu"
 			;;
 		*)
@@ -194,7 +194,7 @@ function fetch_distro_keyring() {
 # create_sources_list_and_deploy_repo_key <when> <release> <basedir>
 #
 # <when>: rootfs|image
-# <release>: bookworm|trixie|forky|sid|noble|resolute
+# <release>: bookworm|trixie|forky|sid|noble|resolute|stonking
 # <basedir>: path to root directory
 #
 function create_sources_list_and_deploy_repo_key() {
@@ -265,7 +265,7 @@ function create_sources_list_and_deploy_repo_key() {
 			fi
 			;;
 
-		noble | resolute)
+		noble | resolute | stonking)
 			distro="ubuntu"
 
 			cat <<- EOF > "${basedir}/etc/apt/sources.list.d/${distro}.sources"
