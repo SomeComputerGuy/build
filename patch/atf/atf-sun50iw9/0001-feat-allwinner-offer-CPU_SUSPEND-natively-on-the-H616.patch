@@ -3,69 +3,16 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Mon, 2 Nov 2026 02:54:41 +0000
 Subject: [PATCH 1/2] feat(allwinner): offer CPU_SUSPEND natively on the H616
 
-The H616 has no management processor, so its PSCI implementation falls
-back to the native ops, which only implement CPU_ON/CPU_OFF and leave
-the rich OS without any cpuidle state beyond WFI ("PSCI: Suspend is
-unavailable").
+The H616 has no SCP, so the native PSCI ops offer no CPU_SUSPEND and
+Linux has no idle state beyond WFI.
 
-The native CPU_OFF path already relies on the CPUIDLE hardware block
-(R_CPUCFG + 0x100): a core that executes WFI with its CORE_CLOSE flag
-set is isolated and powered off by hardware. The same block can power
-the core back up when the GIC has an interrupt pending for it, provided
-the core's bit is set in its CPUIDLE_WAKE register; the core then resets
-into the BL31 warm boot entry point. This is the mechanism needed for a
-core power-down idle state and is what the vendor firmware uses for its
-"cpu-sleep" state (psci-suspend-param 0x0010000 in the sun50iw9 vendor
-device tree).
+Add SUNXI_NATIVE_CPU_SUSPEND: core-level CPU_SUSPEND through the
+CPUIDLE block that CPU_OFF already uses. A core's wake bit is set when
+it comes online and cleared at CPU_OFF, never on the idle path. All
+cores are set to AArch64 once at setup, so a power-cycled core 0 does
+not restart in the BROM.
 
-Add a SUNXI_NATIVE_CPU_SUSPEND build option that lets the native ops
-implement CPU_SUSPEND for the core level only: the standby type maps to
-a WFI in EL3, the power-down type disables the GIC CPU interface and
-hands the core to the CPUIDLE block, and the warm boot finisher only
-re-enables the CPU interface. Power state IDs use the same encoding as
-the SCPI ops, so the idle state table is shared between both
-implementations.
-
-CPUIDLE_WAKE is shared by all cores, and CPU_SUSPEND at the core level
-takes no PSCI lock, so it must not be modified on the idle path: a
-read-modify-write racing with another core entering or leaving idle
-drops that core's bit, and a core gated without its bit is never woken
-again (observed after a few minutes of idle as an RCU stall, with the
-lost core's CPUIDLE_PEND bit set for good). Instead, a core's bit is
-set when it comes online (CPU_ON finisher; for the boot CPU when the
-ops are set up) and cleared by CPU_OFF, both of which run under the
-PSCI system level lock, so an offline core is still never woken by a
-stray interrupt.
-
-The GIC CPU interface has to be off while the core is gated, exactly
-as for CPU_OFF, so that nothing but the CPUIDLE block can end the WFI.
-With the interface left enabled, an interrupt that arrives while the
-block powers the core down terminates the WFI and the core is lost in a
-half powered down state (observed within seconds).
-
-The boot CPU needs one more preparation: the BROM starts it in AArch32
-and the SPL switches it to AArch64 through RMR_EL3, which leaves its
-AA64nAA32 configuration bit in CPUCFG clear. A power-cycled core 0
-would otherwise come back in AArch32 at the reset vector, i.e. in the
-BROM (observed: the SPL re-running underneath the live kernel). Program
-AArch64 for every core once when the native ops are set up, like crust
-does on the H6, instead of in CPU_ON. Enable the CPUIDLE block at the
-same point instead of on every CPU_OFF (the H6 CPU_OFF path still
-repeats the enable sequence, which is harmless).
-
-Describe the resulting "cpu-sleep" state in the H616 idle state table
-and add it to the DTB whenever the PSCI ops implement CPU_SUSPEND, not
-only when SCPI is used. Skip the DTB amendment when the DTB already
-carries an idle-states node, so firmware and OS descriptions can coexist.
-
-The latencies are initial estimates for the TF-A round trip, to be
-refined with measurements; the residency is more conservative than the
-3.57 ms the vendor firmware advertises.
-
-Backported to lts-v2.14.11 from the version under review upstream. In
-lts-v2.14.11 the Allwinner platform does not use the generic GIC driver
-(that conversion is still under review upstream), so the platform code
-still disables and re-enables the GIC CPU interface itself.
+Backport of the version under upstream review to lts-v2.14.11.
 
 Link: https://review.trustedfirmware.org/c/TF-A/trusted-firmware-a/+/56325
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>

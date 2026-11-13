@@ -4,30 +4,11 @@ Date: Thu, 12 Nov 2026 14:00:00 +0000
 Subject: cpuidle: psci: register no idle states when the firmware has no
  CPU_SUSPEND
 
-PSCI 1.0 and later firmware reports through PSCI_FEATURES whether it
-implements CPU_SUSPEND. psci_init_cpu_suspend() already asks, but only
-keeps the feature flags of a positive answer; NOT_SUPPORTED is dropped.
-The PSCI cpuidle driver then registers every idle state the device tree
-describes, although the firmware rejects each CPU_SUSPEND call.
-
-This happens when a device tree with idle states meets a firmware
-without CPU_SUSPEND, for example a TF-A platform port that has no
-pwr_domain_suspend handler (TF-A then answers PSCI_FEATURES and the call
-itself with NOT_SUPPORTED), or a kernel and DTB update on a board that
-still runs an older firmware.
-
-A rejected entry returns at once, without WFI. Measured on an Orange Pi
-Zero 2 (Allwinner H616) with TF-A lts-v2.14.11 and one idle state in the
-DT: about 39000 rejected entries per second on every idle CPU, 92 % of
-the idle time spent in no idle state at all. Suspend-to-idle takes the
-deepest state without asking the governor, so the CPUs loop through
-rejected entries for the whole suspend.
-
-Remember the NOT_SUPPORTED answer and do not register the cpuidle driver
-in that case, with one line in the log. The CPUs then idle in WFI through
-the default idle routine, as they do without idle states in the DT.
-Nothing changes when CPU_SUSPEND is supported, nor for firmware older
-than PSCI 1.0, which has no PSCI_FEATURES call.
+Don't register the PSCI cpuidle driver when PSCI_FEATURES reports
+CPU_SUSPEND as not supported. Such firmware rejects every entry into a
+DT idle state, and a rejected entry returns without WFI: about 39000
+times per second per idle core on an Orange Pi Zero 2 with a TF-A that
+has no CPU_SUSPEND. With this patch the CPUs idle in plain WFI.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>

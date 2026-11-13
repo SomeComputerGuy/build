@@ -3,23 +3,9 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Mon, 2 Nov 2026 12:00:00 +0000
 Subject: arm64: dts: allwinner: h616: add the cpu-sleep idle state
 
-The H616 has no management processor, so its TF-A port could not offer
-any CPU_SUSPEND state and the SoC had no cpuidle driver beyond WFI.
-TF-A (patch "feat(allwinner): offer CPU_SUSPEND natively on the H616")
-now powers a single core down through the CPUIDLE hardware block, which
-powers it back up as soon as the GIC has an interrupt pending for it.
-
-Describe that state so the PSCI cpuidle driver can use it. TF-A amends
-the DTB it finds with the same description, but U-Boot does not propagate
-that into a separately loaded kernel DTB, hence the static node (TF-A
-skips its amendment when /cpus/idle-states exists). The power state ID
-follows the TF-A sunxi encoding (4 bits per level, 3 = off at the CPU
-level, power-down type). The core's architected timer stops, the sun4i
-timer at 0x03009000 serves as broadcast clock event device.
-
-Latencies are initial estimates for the TF-A round trip and the residency
-is conservative (the vendor firmware advertises 46/59/3570 us); they are
-to be refined with measurements.
+Add the cpu-sleep idle state that TF-A implements on the H616 with the
+"offer CPU_SUSPEND natively" patch. The power state ID follows the TF-A
+sunxi encoding; the latencies are estimates.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>

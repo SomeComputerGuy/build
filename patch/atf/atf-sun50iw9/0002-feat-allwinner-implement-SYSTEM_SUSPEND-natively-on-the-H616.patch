@@ -4,56 +4,14 @@ Date: Thu, 12 Nov 2026 09:32:29 +0000
 Subject: [PATCH 2/2] feat(allwinner): implement SYSTEM_SUSPEND natively on the
  H616
 
-The H616 has no management processor, so nothing but the CPUs themselves
-can take the system through suspend-to-RAM. Implement SYSTEM_SUSPEND for
-the native PSCI ops by keeping the last CPU alive in SRAM:
+Implement SYSTEM_SUSPEND without an SCP. The last CPU runs a small
+routine from SRAM A1 at 24 MHz, stops the MBUS masters, puts the DRAM
+in self-refresh and waits in WFI; any interrupt enabled in the GIC
+wakes it. On wakeup it takes the DRAM out of self-refresh, relocks
+PLL_CPUX (bounded wait, stays on 24 MHz if it does not lock) and
+resumes through the PSCI warm boot path.
 
- - PSCI's generic power-down preparation has already cleaned the L1 and
-   L2 caches and disabled the data cache when the platform pwr_down hook
-   runs; the other cores were powered off by the OS via CPU_OFF.
- - A small position independent routine is copied to SRAM A1 (unused
-   after the SPL has run), then the CPU is switched to the 24 MHz
-   oscillator and PLL_CPUX is stopped.
- - The CPU turns its MMU and caches off and jumps to SRAM, so that no
-   DRAM access happens while the DRAM controller is put into
-   self-refresh: with the MBUS masters disabled (as crust does on the
-   H6), PWRCTL.selfref_sw is set and STAT.operating_mode polled for
-   self-refresh. selfref_sw is changed inside a SWCTL.sw_done/
-   SWSTAT.sw_done_ack handshake, as U-Boot's H616 DRAM init does when it
-   leaves self-refresh, and the operating mode is compared on its low
-   two bits like U-Boot does. All waits are bounded by the generic
-   counter (20 ms each); the routine reports timeouts and the
-   STAT/PWRCTL values seen.
- - The routine waits in WFI. The GIC CPU interface stays enabled and IRQs
-   are routed to EL3 but masked, so every interrupt the OS left enabled
-   in the GIC (RTC alarm, GPIO, ...) is a wakeup source without any
-   platform specific wakeup source bookkeeping.
- - On wakeup the routine restarts PLL_CPUX, takes the DRAM out of
-   self-refresh, waits for the PLL to lock and switches the CPU back to
-   it. If the PLL does not lock in time, the CPU stays on the 24 MHz
-   oscillator and the report says so. It then records the outcome and
-   branches to bl31_warm_entrypoint.
- - The suspend finisher reports whether self-refresh was reached and
-   warns if the PLL did not lock.
-
-The CPU stays powered throughout, but SYSTEM_SUSPEND still uses the OFF
-state at every level: the generic PSCI code only accepts a power-down
-state for it (psci_system_suspend() asserts that the system level is
-off), and a pwr_down hook that returns ends in
-psci_pwrdown_cpu_end_wakeup(), which panics on cores without hardware
-assisted coherency such as the Cortex-A53. So the CPU resumes through
-the regular PSCI warm boot path as if it had been powered off, which
-also gives the OS what it asked for (execution continues at the entry
-point passed to SYSTEM_SUSPEND), and it does so at full speed.
-
-The GIC distributor, the cluster and the DRAM supplies remain powered;
-reducing the CPU voltage or stopping the DRAM clocks and PLLs during
-standby are possible follow-ups once this baseline is proven.
-
-Backported to lts-v2.14.11 from the version under review upstream. In
-lts-v2.14.11 the Allwinner platform does not use the generic GIC driver
-(that conversion is still under review upstream), so the platform code
-still disables and re-enables the GIC CPU interface itself.
+Backport of the version under upstream review to lts-v2.14.11.
 
 Link: https://review.trustedfirmware.org/c/TF-A/trusted-firmware-a/+/56326
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
