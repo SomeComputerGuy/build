@@ -32,6 +32,8 @@ function post_family_tweaks_bsp__torder_r10d_install_bsp_files() {
 	install -d "${destination}/usr/bin" "${destination}/usr/lib/systemd/system" "${destination}/etc/udev/rules.d"
 	install -m 644 "${SRC}/packages/bsp/rockchip/60-media.rules" "${destination}/etc/udev/rules.d/"
 	install -m 755 "${SRC}/packages/bsp/rk3399/hciattach_opi" "${destination}/usr/bin/"
+	install -d "${destination}/etc/modprobe.d"
+	echo "options sprdbt_tty vendor_init=0" > "${destination}/etc/modprobe.d/sprdbt_tty.conf"
 	install -m 755 "${SRC}/packages/bsp/torder-r10d/torder-r10d-bluetooth" "${destination}/usr/bin/"
 	install -m 755 "${SRC}/packages/bsp/torder-r10d/torder-r10d-wifi-address" "${destination}/usr/bin/"
 	install -m 644 "${SRC}/packages/bsp/torder-r10d/70-torder-r10d-wifi.rules" "${destination}/etc/udev/rules.d/"

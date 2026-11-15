@@ -33,6 +33,8 @@ function post_family_tweaks_bsp__orangepi3b() {
 	install -m 755 $SRC/packages/bsp/rk3399/hciattach_opi $destination/usr/bin
 	install -m 755 $SRC/packages/bsp/orangepi3b/orangepi3b-sprd-bluetooth $destination/usr/bin/
 	cp $SRC/packages/bsp/orangepi3b/orangepi3b-sprd-bluetooth.service $destination/lib/systemd/system/
+	mkdir -p "${destination}"/etc/modprobe.d
+	echo "options sprdbt_tty vendor_init=0" > "${destination}"/etc/modprobe.d/sprdbt_tty.conf
 
 	return 0
 }
