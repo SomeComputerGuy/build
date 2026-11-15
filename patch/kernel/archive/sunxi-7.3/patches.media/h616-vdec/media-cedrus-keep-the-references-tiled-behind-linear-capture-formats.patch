@@ -25,14 +25,14 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  drivers/staging/media/sunxi/cedrus/cedrus_h265.c  |  13 ++-
  drivers/staging/media/sunxi/cedrus/cedrus_hw.c    |  64 +++++++++++++
  drivers/staging/media/sunxi/cedrus/cedrus_hw.h    |   6 ++
- drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c |  18 ++--
- drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c |  18 ++--
+ drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c |  20 ++--
+ drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c |  20 ++--
  drivers/staging/media/sunxi/cedrus/cedrus_regs.h  |   6 ++
  drivers/staging/media/sunxi/cedrus/cedrus_vc1.c   |  20 ++--
  drivers/staging/media/sunxi/cedrus/cedrus_video.c |   7 +-
  drivers/staging/media/sunxi/cedrus/cedrus_vp8.c   |  15 ++-
  drivers/staging/media/sunxi/cedrus/cedrus_vp9.c   |  24 ++++-
- 14 files changed, 276 insertions(+), 54 deletions(-)
+ 14 files changed, 280 insertions(+), 54 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
 index aac0ec9..6b817c6 100644
@@ -463,7 +463,7 @@ index e0d4302..40a1cb2 100644
  void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
  				struct vb2_buffer *dst_buf,
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
-index 8bb4fcc..799c0db 100644
+index 8bb4fcc..bf0acfc 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 @@ -178,18 +178,18 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -491,26 +491,28 @@ index 8bb4fcc..799c0db 100644
  
  	cedrus_write(dev, VE_DEC_MPEG_REC_LUMA, dst_luma_addr);
  	cedrus_write(dev, VE_DEC_MPEG_REC_CHROMA, dst_chroma_addr);
-@@ -230,6 +230,11 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -230,6 +230,13 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	reg = VE_DEC_MPEG_CTRL_IRQ_MASK | VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK |
  	      VE_DEC_MPEG_CTRL_MC_CACHE_EN;
  
 +	if (cedrus_dst_is_tiled_behind(ctx)) {
 +		cedrus_mpeg_tiled_behind_set(ctx, &run->dst->vb2_buf);
++		/* with the secondary output on, this bit drops the reference */
++		reg &= ~VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK;
 +		reg |= VE_DEC_MPEG_CTRL_ROTATE_SCALE_OUT_EN;
 +	}
 +
  	cedrus_write(dev, VE_DEC_MPEG_CTRL, reg);
  
  	return 0;
-@@ -261,4 +266,5 @@ struct cedrus_dec_ops cedrus_dec_ops_mpeg2 = {
+@@ -261,4 +268,5 @@ struct cedrus_dec_ops cedrus_dec_ops_mpeg2 = {
  	.setup		= cedrus_mpeg2_setup,
  	.start		= cedrus_mpeg2_start,
  	.trigger	= cedrus_mpeg2_trigger,
 +	.linear_out_secondary = true,
  };
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
-index 0bdd71a..3c7e281 100644
+index 0bdd71a..d0bc270 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
 @@ -750,18 +750,18 @@ static int cedrus_mpeg4_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -538,19 +540,21 @@ index 0bdd71a..3c7e281 100644
  
  	/*
  	 * A B picture reads the macroblock information and not coded flags
-@@ -799,6 +799,11 @@ static int cedrus_mpeg4_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -799,6 +799,13 @@ static int cedrus_mpeg4_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	if (!h263 && (vol->flags & V4L2_MPEG4_VOL_FLAG_QUARTER_SAMPLE))
  		ctrl |= cedrus_mpeg4_qpel_ctrl(coding_type, quirks);
  
 +	if (cedrus_dst_is_tiled_behind(ctx)) {
 +		cedrus_mpeg_tiled_behind_set(ctx, dst_vb);
++		/* with the secondary output on, this bit drops the reference */
++		ctrl &= ~VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK;
 +		ctrl |= VE_DEC_MPEG_CTRL_ROTATE_SCALE_OUT_EN;
 +	}
 +
  	cedrus_write(dev, VE_DEC_MPEG_CTRL, ctrl);
  
  	/* Bitstream. */
-@@ -993,4 +998,5 @@ struct cedrus_dec_ops cedrus_dec_ops_mpeg4 = {
+@@ -993,4 +1000,5 @@ struct cedrus_dec_ops cedrus_dec_ops_mpeg4 = {
  	.buf_cleanup	= cedrus_mpeg4_buf_cleanup,
  	.trigger	= cedrus_mpeg4_trigger,
  	.trigger_next	= cedrus_mpeg4_trigger_next,
