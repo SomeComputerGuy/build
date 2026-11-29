@@ -17,14 +17,22 @@ checks of a channel's layers still take the covered ones into account.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 74 +++++++++++++++++++++++++----
- 1 file changed, 64 insertions(+), 10 deletions(-)
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 77 +++++++++++++++++++++++++----
+ 1 file changed, 67 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index cbd3bca..8d21a32 100644
+index cbd3bca..baa31f2 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -621,14 +621,59 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
+@@ -31,6 +31,7 @@
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+ 
++#include "sun4i_crtc.h"
+ #include "sun4i_drv.h"
+ #include "sun50i_cdc.h"
+ #include "sun50i_fmt.h"
+@@ -621,14 +622,61 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
  }
  
  /*
@@ -46,12 +54,14 @@ index cbd3bca..8d21a32 100644
 +			      const struct drm_plane_state *st)
 +{
 +	const struct drm_crtc_state *crtc_state;
++	struct sun8i_mixer *mixer;
 +	struct drm_plane *plane;
 +
 +	if (!st->crtc || !st->visible)
 +		return false;
 +
-+	if (plane_to_sun8i_layer(st->plane)->cfg->de_type != SUN8I_MIXER_DE33)
++	mixer = engine_to_sun8i_mixer(drm_crtc_to_sun4i_crtc(st->crtc)->engine);
++	if (mixer->cfg->de_type != SUN8I_MIXER_DE33 || mixer->cfg->uses_rcq)
 +		return true;
 +
 +	crtc_state = drm_atomic_get_new_crtc_state(state, st->crtc) ?:
@@ -91,7 +101,7 @@ index cbd3bca..8d21a32 100644
  {
  	struct sun8i_layer **layers = layer->chan_layers ?: &layer;
  	unsigned int n = layer->chan_layers ? SUN8I_LAYER_OVERLAYS : 1;
-@@ -644,7 +689,8 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+@@ -644,7 +692,8 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
  		struct drm_plane_state *st;
  
  		st = drm_atomic_get_new_plane_state(state, plane) ?: plane->state;
@@ -101,7 +111,7 @@ index cbd3bca..8d21a32 100644
  			continue;
  
  		for (j = ovl->num; j > 0 &&
-@@ -683,6 +729,13 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+@@ -683,6 +732,13 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
  	return slot;
  }
  
@@ -115,7 +125,7 @@ index cbd3bca..8d21a32 100644
  /* position of a layer in the overlay window, in source pixels */
  u32 sun8i_ovl_coord(const struct sun8i_ovl *ovl,
  		    const struct drm_plane_state *state)
-@@ -730,7 +783,8 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -730,7 +786,8 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  	const char *why;
  	int i;
  
@@ -125,7 +135,7 @@ index cbd3bca..8d21a32 100644
  	if (ovl.num < 2)
  		return 0;
  
-@@ -909,7 +963,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -909,7 +966,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		if (plane_state->crtc != crtc)
  			continue;
  
