@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 29 Nov 2026 03:00:00 +0000
+Subject: media: cedrus: AFBC output for H.264 on the H616
+
+The AFBC writer is part of the top level of the video engine (VE_MODE),
+and Allwinner's decoder library uses it for H.264 on the H616 as it does
+for H.265 and VP9: it sets the AFBC bits in VE_MODE, programs the primary
+output as for a linear picture, and gives the picture and its references
+one address each, with the chroma address left 0. The references are
+then read compressed. It does so only for streams with
+frame_mbs_only_flag set, and describes the surface with a top crop of 4
+rows, like the H.265 one.
+
+Offer V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT for H.264 on the H616 once
+an SPS for 4:2:0 frame pictures was set. It is opt-in, after the linear
+formats. An SPS the format is not for is refused while AFBC buffers are
+allocated.
+
+The 8-bit AFBC buffer size took the format height as it is. The H.264
+decoder writes whole macroblock rows, so a 1080 line format needs the
+rows of 1088 + 4 lines: size the buffer from the aligned height.
+
+A 4K picture then needs one compressed write instead of the tiled
+reference and the linear picture, and a display plane can scan the
+buffer out as it is.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c    | 21 +++++++++++--
+ drivers/staging/media/sunxi/cedrus/cedrus.h    | 13 ++++++++
+ drivers/staging/media/sunxi/cedrus/cedrus_h264.c     | 25 +++++++++++++--
+ drivers/staging/media/sunxi/cedrus/cedrus_video.c     | 35 ++++++++++++++++++---
+ 4 files changed, 86 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -59,6 +59,12 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	if (ctrl->id == V4L2_CID_STATELESS_H264_SPS) {
+ 		const struct v4l2_ctrl_h264_sps *sps = ctrl->p_new.p_h264_sps;
++		struct cedrus_ctx *ctx = container_of(ctrl->handler,
++						      struct cedrus_ctx, hdl);
++		bool afbc = cedrus_h264_sps_afbc(sps);
++		bool afbc_set = cedrus_dst_is_afbc(ctx) &&
++			ctx->src_fmt.pixelformat == V4L2_PIX_FMT_H264_SLICE;
++		struct vb2_queue *vq;
+ 
+ 		if (sps->chroma_format_idc > 1)
+ 			/* Only 4:2:0 and 4:0:0 (monochrome) are supported */
+@@ -69,12 +75,22 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+ 		if (sps->bit_depth_luma_minus8 != 0)
+ 			/* Only 8-bit is supported */
+ 			return -EINVAL;
+-		if (cedrus_check_pic_size(container_of(ctrl->handler,
+-						       struct cedrus_ctx, hdl),
++		if (cedrus_check_pic_size(ctx,
+ 				(sps->pic_width_in_mbs_minus1 + 1) * 16,
+ 				(sps->pic_height_in_map_units_minus1 + 1) * 16 *
+ 				((sps->flags & V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY) ? 1 : 2)))
+ 			return -EINVAL;
++
++		vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
++				     V4L2_BUF_TYPE_VIDEO_CAPTURE);
++
++		/* AFBC capture buffers cannot take a picture AFBC is not for. */
++		if (vb2_is_busy(vq) && afbc_set && !afbc)
++			return -EINVAL;
++
++		ctx->h264_afbc = afbc;
++		if (afbc_set && !afbc)
++			cedrus_reset_cap_format(ctx);
+ 	} else if (ctrl->id == V4L2_CID_STATELESS_VP8_FRAME) {
+ 		const struct v4l2_ctrl_vp8_frame *frame = ctrl->p_new.p_vp8_frame;
+ 
+@@ -1426,6 +1442,7 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+ 	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+ 			  CEDRUS_CAPABILITY_MPEG2_DEC |
+ 			  CEDRUS_CAPABILITY_H264_DEC |
++			  CEDRUS_CAPABILITY_H264_AFBC |
+ 			  CEDRUS_CAPABILITY_H265_DEC |
+ 			  CEDRUS_CAPABILITY_H265_10_DEC |
+ 			  CEDRUS_CAPABILITY_VP8_DEC |
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -44,6 +44,7 @@
+ #define CEDRUS_CAPABILITY_AVS_DEC	BIT(11)
+ #define CEDRUS_CAPABILITY_H264_ENC	BIT(12)
+ #define CEDRUS_CAPABILITY_JPEG_ENC	BIT(13)
++#define CEDRUS_CAPABILITY_H264_AFBC	BIT(14)
+ 
+ #define CEDRUS_VC1_MIN_WIDTH		128
+ /*
+@@ -243,6 +244,8 @@ struct cedrus_ctx {
+ 	struct v4l2_pix_format		dst_fmt;
+ 	struct cedrus_dec_ops		*current_codec;
+ 	unsigned int			bit_depth;
++	/* The H.264 SPS allows AFBC output, see cedrus_h264_sps_afbc(). */
++	bool				h264_afbc;
+ 	/* Context of an encoder video device (cedrus_enc.c). */
+ 	bool				is_enc;
+ 	/* Context of the JPEG encoder video device (cedrus_enc_jpeg.c). */
+@@ -534,6 +537,16 @@ static inline bool cedrus_dst_is_afbc(struct cedrus_ctx *ctx)
+ 	return cedrus_is_afbc_format(ctx->dst_fmt.pixelformat);
+ }
+ 
++/*
++ * The H.264 decoder writes AFBC for 4:2:0 frame pictures only. The vendor
++ * library enables it on the H616 when frame_mbs_only_flag is set.
++ */
++static inline bool cedrus_h264_sps_afbc(const struct v4l2_ctrl_h264_sps *sps)
++{
++	return (sps->flags & V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY) &&
++	       sps->chroma_format_idc == 1;
++}
++
+ /*
+  * The reconstruction/reference surface is AFBC compressed: either it is
+  * the capture buffer itself (AFBC capture formats), or it is the hidden
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -85,7 +85,10 @@ static void cedrus_fill_ref_pic(struct cedrus_ctx *ctx,
+ 	pic->frame_info = cpu_to_le32(frame_info);
+ 
+ 	pic->luma_ptr = cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 0));
+-	pic->chroma_ptr = cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 1));
++	/* An AFBC picture is one surface: the vendor library leaves this 0. */
++	if (!cedrus_dst_is_afbc(ctx))
++		pic->chroma_ptr =
++			cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 1));
+ 	pic->mv_col_top_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 0));
+ 	pic->mv_col_bot_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 1));
+ }
+@@ -562,13 +565,31 @@ static void cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
+ 	memset(vaddr + luma, 0x80, min(end, size) - luma);
+ }
+ 
++/*
++ * AFBC output is enabled in VE_MODE (cedrus_engine_enable()). The vendor
++ * library programs the primary output as for a linear picture next to it.
++ */
++static void cedrus_h264_afbc_format_set(struct cedrus_ctx *ctx)
++{
++	struct v4l2_pix_format fmt = ctx->dst_fmt;
++
++	fmt.pixelformat = V4L2_PIX_FMT_NV12;
++	fmt.bytesperline = ALIGN(fmt.width, 16);
++	cedrus_dst_format_set(ctx->dev, &fmt);
++}
++
+ static int cedrus_h264_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
+ 	int ret;
+ 
+-	if (!run->h264.sps->chroma_format_idc)
++	if (cedrus_dst_is_afbc(ctx)) {
++		if (!cedrus_h264_sps_afbc(run->h264.sps))
++			return -EINVAL;
++		cedrus_h264_afbc_format_set(ctx);
++	} else if (!run->h264.sps->chroma_format_idc) {
+ 		cedrus_h264_fill_mono_chroma(ctx, run);
++	}
+ 
+ 	cedrus_engine_enable(ctx);
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -169,6 +169,18 @@ static struct cedrus_format cedrus_formats[] = {
+ 		.depth		= 8,
+ 		.src_format	= V4L2_PIX_FMT_VP9_FRAME,
+ 	},
++	/*
++	 * H.264 frame pictures into AFBC, as the vendor library does on the
++	 * H616. Opt-in like the entries above.
++	 */
++	{
++		.pixelformat	= V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
++		.directions	= CEDRUS_DECODE_DST,
++		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++				  CEDRUS_CAPABILITY_H264_AFBC,
++		.depth		= 8,
++		.src_format	= V4L2_PIX_FMT_H264_SLICE,
++	},
+ 	/*
+ 	 * 10-bit AVS2 into AFBC, as the vendor library does at 4K. Opt-in
+ 	 * like the VP9 entries: P010 (with the same AFBC reconstruction
+@@ -186,10 +198,18 @@ static struct cedrus_format cedrus_formats[] = {
+ 
+ #define CEDRUS_FORMATS_COUNT	ARRAY_SIZE(cedrus_formats)
+ 
+-/* The AVS2 mode of the H.265 engine does not write NV12_32L32. */
++/*
++ * The AVS2 mode of the H.265 engine does not write NV12_32L32, and the
++ * H.264 decoder writes AFBC only for the pictures cedrus_h264_sps_afbc()
++ * allows.
++ */
+ static bool cedrus_format_unsupported(struct cedrus_ctx *ctx,
+ 				      const struct cedrus_format *fmt)
+ {
++	if (fmt->src_format == V4L2_PIX_FMT_H264_SLICE &&
++	    cedrus_is_afbc_format(fmt->pixelformat))
++		return !ctx->h264_afbc;
++
+ 	return fmt->pixelformat == V4L2_PIX_FMT_NV12_32L32 &&
+ 	       ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS2_FRAME;
+ }
+@@ -356,9 +376,14 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
+ 		/* Zero bytes per line for compressed destination. */
+ 		bytesperline = 0;
+ 
++		/*
++		 * The decoders write whole macroblock rows below the 4 rows
++		 * above the picture (cedrus_dst_picture_top()): a 1080 line
++		 * H.264 format takes 1088 + 4 lines.
++		 */
+ 		sizeimage = DIV_ROUND_UP(width, 16) *
+-			    DIV_ROUND_UP(height + 4, 16) * (384 + 16) +
+-			    32 + SZ_1K;
++			    DIV_ROUND_UP(ALIGN(height, 16) + 4, 16) *
++			    (384 + 16) + 32 + SZ_1K;
+ 
+ 		break;
+ 	}
+@@ -850,7 +875,8 @@ static int cedrus_s_fmt_vid_out(struct file *file, void *priv,
+  * this to its display driver as an AFBC header top_crop of 4 for H.265
+  * (HevcInitAfbcInfo()). The AVS2 decoder, which runs on the same engine,
+  * writes its AFBC output 8 lines down, although the vendor library fills
+- * in the same top_crop of 4 for it. VP9 AFBC output starts at row 0.
++ * in the same top_crop of 4 for it. VP9 AFBC output starts at row 0. The
++ * H.264 decoder gets the top_crop of 4 from the vendor library as well.
+  */
+ static unsigned int cedrus_dst_picture_top(struct cedrus_ctx *ctx)
+ {
+@@ -859,6 +885,7 @@ static unsigned int cedrus_dst_picture_top(struct cedrus_ctx *ctx)
+ 
+ 	switch (ctx->src_fmt.pixelformat) {
+ 	case V4L2_PIX_FMT_HEVC_SLICE:
++	case V4L2_PIX_FMT_H264_SLICE:
+ 		return 4;
+ 	case V4L2_PIX_FMT_AVS2_FRAME:
+ 		return 8;
+-- 
+Armbian
+
