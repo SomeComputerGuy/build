@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 29 Nov 2026 09:00:00 +0000
+Subject: [PATCH] media: cedrus: let user space ask for cached CAPTURE buffers
+
+The CAPTURE buffers are coherent DMA memory, which user space maps
+uncached. A player that copies the decoded pictures out of them reads
+that mapping, which is several times slower than reading cached memory.
+
+Set allow_cache_hints on the CAPTURE queue, as the MediaTek decoder
+does, so that user space can ask for V4L2_MEMORY_FLAG_NON_COHERENT
+buffers. vb2 then syncs the CPU cache when a buffer is queued and when
+it is done. The default stays coherent memory. Behind an IOMMU,
+non-coherent memory is not zeroed by the allocator, so ask for that.
+
+In such buffers, what the driver itself writes through the kernel
+mapping (the chroma of monochrome H.264 pictures, the JPEG post-process
+step) stays in the CPU cache and is dropped by the sync at done. Write
+it back first. The JPEG step runs in the interrupt handler, so the
+kernel mapping is made when the buffer is queued.
+
+The write-back syncs for the device after a CPU write, so mark the
+queue bidirectional, which it is: the engine reads its reference
+pictures from these buffers. CAPTURE buffers imported as DMABUF are
+now mapped for reading and writing in the IOMMU instead of for writing
+only.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -15,6 +15,7 @@
+ #include "cedrus.h"
+ #include "cedrus_hw.h"
+ #include "cedrus_regs.h"
++#include "cedrus_video.h"
+ 
+ enum cedrus_h264_sram_off {
+ 	CEDRUS_SRAM_H264_PRED_WEIGHT_TABLE	= 0x000,
+@@ -560,6 +561,7 @@ static void cedrus_h264_fill_mono_chroma
+ 		return;
+ 
+ 	memset(vaddr + luma, 0x80, min(end, size) - luma);
++	cedrus_dst_buf_written(ctx, buf, luma, min(end, size) - luma);
+ }
+ 
+ /*
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -31,6 +31,7 @@
+ #include "cedrus_dec.h"
+ #include "cedrus_hw.h"
+ #include "cedrus_regs.h"
++#include "cedrus_video.h"
+ 
+ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+ {
+@@ -340,9 +341,18 @@ static irqreturn_t cedrus_irq(int irq, v
+ 	else
+ 		state = VB2_BUF_STATE_DONE;
+ 
+-	if (state == VB2_BUF_STATE_DONE && ctx->current_codec->post_process)
++	if (state == VB2_BUF_STATE_DONE && ctx->current_codec->post_process) {
++		struct vb2_v4l2_buffer *dst;
++
+ 		ctx->current_codec->post_process(ctx);
+ 
++		/* Decoders post-process the picture in the CAPTURE buffer. */
++		dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
++		if (dst)
++			cedrus_dst_buf_written(ctx, &dst->vb2_buf, 0,
++					       vb2_plane_size(&dst->vb2_buf, 0));
++	}
++
+ 	cedrus_job_finish(ctx, state);
+ 
+ 	return IRQ_HANDLED;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -13,6 +13,7 @@
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/mm.h>
+ #include <linux/pm_runtime.h>
+ 
+@@ -1159,6 +1160,15 @@ static int cedrus_buf_prepare(struct vb2
+ 		/* The layout the picture has in this buffer. */
+ 		vb2_to_cedrus_buffer(vb)->fmt = *pix_fmt;
+ 
++		/*
++		 * The JPEG post-process step runs in the interrupt handler,
++		 * where the kernel mapping of a cached buffer cannot be made.
++		 */
++		if (vq->non_coherent_mem &&
++		    ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG &&
++		    !vb2_plane_vaddr(vb, 0))
++			return -ENOMEM;
++
+ 		if (ctx->current_codec && ctx->current_codec->extra_cap_size)
+ 			payload -= ctx->current_codec->extra_cap_size(ctx,
+ 								     pix_fmt);
+@@ -1307,7 +1317,41 @@ int cedrus_queue_init(void *priv, struct
+ 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+ 	dst_vq->lock = &ctx->dev->dev_mutex;
+ 	dst_vq->dev = ctx->dev->dev;
+-	dst_vq->gfp_flags = __GFP_RETRY_MAYFAIL;
++	/*
++	 * User space that reads the decoded pictures can ask for cached
++	 * buffer memory (V4L2_MEMORY_FLAG_NON_COHERENT), which is not zeroed
++	 * by the allocator as coherent memory is.
++	 */
++	dst_vq->gfp_flags = __GFP_RETRY_MAYFAIL | __GFP_ZERO;
++	dst_vq->allow_cache_hints = 1;
++	/* The engine reads its references from the CAPTURE buffers. */
++	dst_vq->bidirectional = 1;
+ 
+ 	return vb2_queue_init(dst_vq);
+ }
++
++/*
++ * The driver wrote @size bytes at @offset of a CAPTURE buffer through the
++ * kernel mapping. In cached buffer memory they have to reach the memory
++ * before the buffer is done: vb2 then invalidates the CPU cache.
++ */
++void cedrus_dst_buf_written(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
++			    size_t offset, size_t size)
++{
++	dma_addr_t addr;
++
++	if (!vb->vb2_queue->non_coherent_mem)
++		return;
++
++	addr = vb2_dma_contig_plane_dma_addr(vb, 0) + offset;
++
++	/* The pages of the buffer are not contiguous. */
++	while (size) {
++		size_t len = min_t(size_t, size, PAGE_SIZE - offset_in_page(addr));
++
++		dma_sync_single_for_device(ctx->dev->dev, addr, len,
++					   DMA_BIDIRECTIONAL);
++		addr += len;
++		size -= len;
++	}
++}
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
+@@ -49,4 +49,7 @@ void cedrus_buf_request_complete(struct
+ int cedrus_start_streaming(struct vb2_queue *vq, unsigned int count);
+ void cedrus_stop_streaming(struct vb2_queue *vq);
+ 
++void cedrus_dst_buf_written(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
++			    size_t offset, size_t size);
++
+ #endif
