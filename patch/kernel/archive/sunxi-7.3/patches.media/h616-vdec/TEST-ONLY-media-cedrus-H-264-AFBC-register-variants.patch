@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 29 Nov 2026 03:20:00 +0000
+Subject: TEST-ONLY: media: cedrus: H.264 AFBC register variants
+
+Module parameter test_h264_afbc to try the register variants of the H.264
+AFBC output on the board. Not for the image.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -532,6 +532,9 @@ static inline bool cedrus_is_afbc_format(u32 format)
+ 	}
+ }
+ 
++/* TEST-ONLY: H.264 AFBC register variants, see cedrus_hw.c */
++extern unsigned int cedrus_test_h264_afbc;
++
+ static inline bool cedrus_dst_is_afbc(struct cedrus_ctx *ctx)
+ {
+ 	return cedrus_is_afbc_format(ctx->dst_fmt.pixelformat);
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -86,7 +86,7 @@ static void cedrus_fill_ref_pic(struct cedrus_ctx *ctx,
+ 
+ 	pic->luma_ptr = cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 0));
+ 	/* An AFBC picture is one surface: the vendor library leaves this 0. */
+-	if (!cedrus_dst_is_afbc(ctx))
++	if (!cedrus_dst_is_afbc(ctx) || (cedrus_test_h264_afbc & 16))
+ 		pic->chroma_ptr =
+ 			cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 1));
+ 	pic->mv_col_top_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 0));
+@@ -573,9 +573,11 @@ static void cedrus_h264_afbc_format_set(struct cedrus_ctx *ctx)
+ {
+ 	struct v4l2_pix_format fmt = ctx->dst_fmt;
+ 
+-	fmt.pixelformat = V4L2_PIX_FMT_NV12;
++	fmt.pixelformat = (cedrus_test_h264_afbc & 4) ? V4L2_PIX_FMT_NV21 :
++						       V4L2_PIX_FMT_NV12;
+ 	fmt.bytesperline = ALIGN(fmt.width, 16);
+-	cedrus_dst_format_set(ctx->dev, &fmt);
++	if (!(cedrus_test_h264_afbc & 8))
++		cedrus_dst_format_set(ctx->dev, &fmt);
+ }
+ 
+ static int cedrus_h264_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -13,6 +13,7 @@
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
+ 
++#include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/of_reserved_mem.h>
+@@ -110,11 +111,27 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+ 		       VE_MODE_BODYBUF_1K_ALIGNED |
+ 		       VE_MODE_COMPRESS_MODE_AFBC;
+ 
++	if (cedrus_dst_is_afbc(ctx) &&
++	    ctx->src_fmt.pixelformat == V4L2_PIX_FMT_H264_SLICE) {
++		if (cedrus_test_h264_afbc & 1)
++			reg &= ~VE_MODE_MIN_VAL_WRAP_EN;
++		if (cedrus_test_h264_afbc & 2)
++			reg &= ~VE_MODE_RGB_DEF_COLOR_EN;
++	}
++
+ 	cedrus_write(ctx->dev, VE_MODE, reg);
+ 
+ 	return 0;
+ }
+ 
++/*
++ * TEST-ONLY: bit 0 clears VE_MODE min_val_wrap, bit 1 rgb_def_color, bit 2
++ * programs the primary output as NV21, bit 3 leaves it unprogrammed, bit 4
++ * gives the chroma address of the frame list the buffer address.
++ */
++unsigned int cedrus_test_h264_afbc;
++module_param_named(test_h264_afbc, cedrus_test_h264_afbc, uint, 0644);
++
+ void cedrus_dst_format_set(struct cedrus_dev *dev,
+ 			   struct v4l2_pix_format *fmt)
+ {
+-- 
+Armbian
+
