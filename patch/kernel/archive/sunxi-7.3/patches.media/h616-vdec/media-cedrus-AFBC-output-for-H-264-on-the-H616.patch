@@ -6,9 +6,11 @@ Subject: media: cedrus: AFBC output for H.264 on the H616
 The AFBC writer is part of the top level of the video engine (VE_MODE),
 and Allwinner's decoder library uses it for H.264 on the H616 as it does
 for H.265 and VP9: it sets the AFBC bits in VE_MODE, programs the primary
-output as for a linear picture, and gives the picture and its references
-one address each, with the chroma address left 0. The references are
-then read compressed. It does so only for streams with
+output as for a linear picture, and the picture and its references are
+one compressed surface each, which the decoder also reads its references
+from. The frame list needs the address of that surface in the chroma
+entry as well: with 0 there (as the library appears to write), intra
+pictures decode right and inter pictures of real content come out wrong. It does so only for streams with
 frame_mbs_only_flag set, and describes the surface with a top crop of 4
 rows, like the H.265 one.
 
@@ -30,9 +32,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/staging/media/sunxi/cedrus/cedrus.c    | 21 +++++++++++--
  drivers/staging/media/sunxi/cedrus/cedrus.h    | 13 ++++++++
- drivers/staging/media/sunxi/cedrus/cedrus_h264.c     | 25 +++++++++++++--
+ drivers/staging/media/sunxi/cedrus/cedrus_h264.c  | 20 ++++++++++++++++-
  drivers/staging/media/sunxi/cedrus/cedrus_video.c     | 35 ++++++++++++++++++---
- 4 files changed, 86 insertions(+), 8 deletions(-)
+ 4 files changed, 82 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
 index 111111111111..222222222222 100644
@@ -126,19 +128,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c b/drivers/staging/
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
-@@ -85,7 +85,10 @@ static void cedrus_fill_ref_pic(struct cedrus_ctx *ctx,
- 	pic->frame_info = cpu_to_le32(frame_info);
- 
- 	pic->luma_ptr = cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 0));
--	pic->chroma_ptr = cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 1));
-+	/* An AFBC picture is one surface: the vendor library leaves this 0. */
-+	if (!cedrus_dst_is_afbc(ctx))
-+		pic->chroma_ptr =
-+			cpu_to_le32(cedrus_dst_frame_addr(ctx, vbuf, 1));
- 	pic->mv_col_top_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 0));
- 	pic->mv_col_bot_ptr = cpu_to_le32(cedrus_h264_mv_col_buf_addr(buf, 1));
- }
-@@ -562,13 +565,31 @@ static void cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
+@@ -562,13 +562,31 @@ static void cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
  	memset(vaddr + luma, 0x80, min(end, size) - luma);
  }
  
