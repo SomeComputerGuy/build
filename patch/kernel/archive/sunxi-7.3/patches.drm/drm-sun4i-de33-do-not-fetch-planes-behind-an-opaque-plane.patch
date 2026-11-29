@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 29 Nov 2026 08:46:24 +0000
+Subject: [PATCH] drm/sun4i: de33: Do not fetch planes behind an opaque plane
+
+A plane that lies wholly behind an opaque plane of its CRTC was still
+read from memory for every frame, e.g. the primary plane under a
+full-screen video plane. At 3840x2160 XRGB8888 and 60 Hz that is 2 GB/s
+of DRAM traffic, which slows the other bus masters (the video engine
+decodes a 3840x2160 H.264 picture in 25 ms without that load and in
+38 ms with it).
+
+Leave such a layer off. Every commit holds every plane of the CRTC, so
+the layer is switched on again by the commit that uncovers it. The
+checks of a channel's layers still take the covered ones into account.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 74 +++++++++++++++++++++++++----
+ 1 file changed, 64 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index cbd3bca..8d21a32 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -621,14 +621,59 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
+ }
+ 
+ /*
+- * The visible layers of @layer's channel on @crtc, in the new state of
+- * @state where it has one. They take the overlay slots bottom up in zpos
+- * order (slot 3 is on top). Returns the slot of @layer, -1 when it is not
+- * visible.
++ * A DE33 plane that lies wholly behind an opaque plane of its CRTC is not
++ * fetched: none of its pixels reach the output, and reading a 3840x2160
++ * XRGB8888 plane at 60 Hz takes 2 GB/s of DRAM bandwidth from the other
++ * bus masters. Every commit holds every plane of the CRTC
++ * (sun50i_mixer_atomic_check()), so a plane comes back with the commit
++ * that uncovers it.
+  */
+-int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+-			struct drm_atomic_commit *state,
+-			struct drm_crtc *crtc, struct sun8i_ovl *ovl)
++static bool sun8i_plane_shown(struct drm_atomic_commit *state,
++			      const struct drm_plane_state *st)
++{
++	const struct drm_crtc_state *crtc_state;
++	struct drm_plane *plane;
++
++	if (!st->crtc || !st->visible)
++		return false;
++
++	if (plane_to_sun8i_layer(st->plane)->cfg->de_type != SUN8I_MIXER_DE33)
++		return true;
++
++	crtc_state = drm_atomic_get_new_crtc_state(state, st->crtc) ?:
++		     st->crtc->state;
++	drm_for_each_plane_mask(plane, st->plane->dev,
++				crtc_state->plane_mask) {
++		const struct drm_plane_state *top;
++
++		top = drm_atomic_get_new_plane_state(state, plane) ?:
++		      plane->state;
++		if (top->crtc != st->crtc || !top->visible ||
++		    top->normalized_zpos <= st->normalized_zpos ||
++		    top->alpha != DRM_BLEND_ALPHA_OPAQUE ||
++		    (top->fb->format->has_alpha &&
++		     top->pixel_blend_mode != DRM_MODE_BLEND_PIXEL_NONE))
++			continue;
++
++		if (top->dst.x1 <= st->dst.x1 && top->dst.y1 <= st->dst.y1 &&
++		    top->dst.x2 >= st->dst.x2 && top->dst.y2 >= st->dst.y2)
++			return false;
++	}
++
++	return true;
++}
++
++/*
++ * The layers of @layer's channel that are fetched on @crtc (with @all:
++ * every visible one, also those behind an opaque plane), in the new state
++ * of @state where it has one. They take the overlay slots bottom up in
++ * zpos order (slot 3 is on top). Returns the slot of @layer, -1 when it
++ * has none.
++ */
++static int sun8i_layer_ovl(struct sun8i_layer *layer,
++			   struct drm_atomic_commit *state,
++			   struct drm_crtc *crtc, struct sun8i_ovl *ovl,
++			   bool all)
+ {
+ 	struct sun8i_layer **layers = layer->chan_layers ?: &layer;
+ 	unsigned int n = layer->chan_layers ? SUN8I_LAYER_OVERLAYS : 1;
+@@ -644,7 +689,8 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+ 		struct drm_plane_state *st;
+ 
+ 		st = drm_atomic_get_new_plane_state(state, plane) ?: plane->state;
+-		if (st->crtc != crtc || !st->visible)
++		if (st->crtc != crtc || !st->visible ||
++		    (!all && !sun8i_plane_shown(state, st)))
+ 			continue;
+ 
+ 		for (j = ovl->num; j > 0 &&
+@@ -683,6 +729,13 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+ 	return slot;
+ }
+ 
++int sun8i_layer_get_ovl(struct sun8i_layer *layer,
++			struct drm_atomic_commit *state,
++			struct drm_crtc *crtc, struct sun8i_ovl *ovl)
++{
++	return sun8i_layer_ovl(layer, state, crtc, ovl, false);
++}
++
+ /* position of a layer in the overlay window, in source pixels */
+ u32 sun8i_ovl_coord(const struct sun8i_ovl *ovl,
+ 		    const struct drm_plane_state *state)
+@@ -730,7 +783,8 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+ 	const char *why;
+ 	int i;
+ 
+-	sun8i_layer_get_ovl(layer, state, crtc, &ovl);
++	/* also what a covered layer needs once it is uncovered */
++	sun8i_layer_ovl(layer, state, crtc, &ovl, true);
+ 	if (ovl.num < 2)
+ 		return 0;
+ 
+@@ -909,7 +963,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 		if (plane_state->crtc != crtc)
+ 			continue;
+ 
+-		enable = plane_state->visible;
++		enable = sun8i_plane_shown(state, plane_state);
+ 		zpos = plane_state->normalized_zpos;
+ 
+ 		DRM_DEBUG_DRIVER("  plane %d: chan=%d ovl=%d en=%d zpos=%d " DRM_RECT_FMT "\n",
