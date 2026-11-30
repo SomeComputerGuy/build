@@ -14,14 +14,15 @@ plane alpha in the channel CSC instead.
 The decompressor also took the pixel alpha in the "None" blend mode.
 Use the plane alpha only, as for linear buffers.
 
-Tested on H616 only. The DE3 (H6) CSC is not changed.
+Tested on H616. On DE3 (H6) only the "None" change applies; the
+pre-multiplied bug very likely remains there.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun50i_afbc.c |  3 +-
- drivers/gpu/drm/sun4i/sun8i_csc.c   | 48 +++++++++++++++++++++++++++--
- 2 files changed, 47 insertions(+), 4 deletions(-)
+ drivers/gpu/drm/sun4i/sun50i_afbc.c |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_csc.c   | 40 ++++++++++++++++++++++++++---
+ 2 files changed, 39 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.c b/drivers/gpu/drm/sun4i/sun50i_afbc.c
 index 4fb84e5..71dc9fd 100644
@@ -38,10 +39,10 @@ index 4fb84e5..71dc9fd 100644
  	else if (state->alpha == DRM_BLEND_ALPHA_OPAQUE)
  		val |= SUN50I_FBD_CTL_ALPHA_MODE_PIXEL;
 diff --git a/drivers/gpu/drm/sun4i/sun8i_csc.c b/drivers/gpu/drm/sun4i/sun8i_csc.c
-index ed2ce14..6f3def5 100644
+index ed2ce14..430fb3f 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_csc.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
-@@ -3,11 +3,14 @@
+@@ -3,9 +3,11 @@
   * Copyright (C) Jernej Skrabec <jernej.skrabec@siol.net>
   */
  
@@ -52,33 +53,24 @@ index ed2ce14..6f3def5 100644
 +#include <drm/drm_gem_framebuffer_helper.h>
  #include <drm/drm_plane.h>
  #include <drm/drm_print.h>
-+#include <linux/math64.h>
  
- #include "sun4i_crtc.h"
- #include "sun8i_csc.h"
-@@ -372,6 +375,21 @@ static void sun8i_de33_convert_table(const u32 *src, u32 *dst)
+@@ -372,6 +374,15 @@ static void sun8i_de33_convert_table(const u32 *src, u32 *dst)
  	dst[14] &= 0xffff;
  }
  
-+/* multiply the matrix of a converted table by @scale / 255 */
 +static void sun8i_de33_scale_table(u32 *csc, u8 scale)
 +{
 +	int r, c;
 +
-+	if (scale == 0xff)
-+		return;
-+
-+	for (r = 0; r < 3; r++) {
++	for (r = 0; r < 3; r++)
 +		for (c = 0; c < 3; c++)
-+			csc[3 + r * 4 + c] =
-+				div_s64((s64)(s32)csc[3 + r * 4 + c] * scale, 0xff);
-+	}
++			csc[3 + r * 4 + c] = (s32)csc[3 + r * 4 + c] * scale / 0xff;
 +}
 +
  /*
   * The register image the DE33 write-back unit's CSC takes (same layout as
   * the layer CSC): full-range RGB to limited-range YCbCr of @encoding, the
-@@ -418,13 +436,17 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+@@ -418,13 +429,17 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
  				  enum sun8i_csc_mode mode,
  				  enum drm_color_encoding encoding,
  				  enum drm_color_range range,
@@ -97,7 +89,7 @@ index ed2ce14..6f3def5 100644
  	case SUN8I_CSC_MODE_RGB2YUV:
  		table = rgb2yuv_de3[out_encoding];
  		break;
-@@ -441,18 +463,22 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+@@ -441,12 +456,15 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
  	switch (mode) {
  	case SUN8I_CSC_MODE_OFF:
  		val = 0;
@@ -114,14 +106,7 @@ index ed2ce14..6f3def5 100644
  		regmap_bulk_write(map, SUN50I_CSC_COEFF(base, 0), csc, 15);
  		break;
  	case SUN8I_CSC_MODE_YVU2RGB:
- 	case SUN8I_CSC_MODE_YVU2YUV:
- 		val = SUN8I_CSC_CTRL_EN;
- 		sun8i_de33_convert_table(table, csc);
-+		sun8i_de33_scale_table(csc, scale);
- 		for (i = 0; i < 15; i++) {
- 			addr = SUN50I_CSC_COEFF(base, i);
- 			if (i > 3) {
-@@ -543,6 +569,21 @@ static u32 sun8i_csc_get_mode(struct sun8i_layer *layer,
+@@ -543,6 +561,21 @@ static u32 sun8i_csc_get_mode(struct sun8i_layer *layer,
  	return yvu ? SUN8I_CSC_MODE_YVU2YUV : SUN8I_CSC_MODE_YUV2YUV;
  }
  
@@ -143,7 +128,7 @@ index ed2ce14..6f3def5 100644
  void sun8i_csc_config(struct sun8i_layer *layer,
  		      struct drm_plane_state *state)
  {
-@@ -558,7 +599,8 @@ void sun8i_csc_config(struct sun8i_layer *layer,
+@@ -558,7 +591,8 @@ void sun8i_csc_config(struct sun8i_layer *layer,
  	} else if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
  		sun8i_de33_ccsc_setup(layer->regs, layer->channel,
  				      mode, state->color_encoding,
