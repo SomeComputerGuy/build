@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Tue, 10 Nov 2026 01:19:47 +0000
-Subject: media: uapi: mpeg4: add the low_delay flag to the VOL
+Date: Tue, 10 Nov 2026 01:16:53 +0000
+Subject: [PATCH 7/7] media: uapi: mpeg4: add the low_delay flag to the VOL
  control
 
 Some decoders cannot decode every B-VOP: Cedrus wraps the vertical field
@@ -14,7 +14,6 @@ Pass the low_delay syntax element of the VOL, which tells whether the
 VOL can contain B-VOPs, as V4L2_MPEG4_VOL_FLAG_LOW_DELAY, so that a
 driver can refuse the VOL control already, when userspace tries it.
 
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  .../userspace-api/media/v4l/ext-ctrls-codec-stateless.rst   | 6 ++++++
@@ -23,10 +22,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  3 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst b/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
-index 4b53d8b..4c323ee 100644
+index 3069c4c046da..98df8385128e 100644
 --- a/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
 +++ b/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
-@@ -5344,6 +5344,12 @@ frame-interlaced picture both elements are equal.
+@@ -4401,6 +4401,12 @@ AV1 Tx mode as described in section 6.8.21 "TX mode semantics" of :ref:`av1`.
      * - ``V4L2_MPEG4_VOL_FLAG_REVERSIBLE_VLC``
        - 0x00000020
        - ``reversible_vlc`` syntax element.
@@ -40,10 +39,10 @@ index 4b53d8b..4c323ee 100644
  ``V4L2_CID_STATELESS_MPEG4_VOP (struct)``
      Specifies the video object plane parameters (as extracted from the
 diff --git a/drivers/media/v4l2-core/v4l2-ctrls-core.c b/drivers/media/v4l2-core/v4l2-ctrls-core.c
-index 1686a8b..81d323a 100644
+index bed4ce884110..fd2f58571760 100644
 --- a/drivers/media/v4l2-core/v4l2-ctrls-core.c
 +++ b/drivers/media/v4l2-core/v4l2-ctrls-core.c
-@@ -1365,7 +1365,8 @@ static int validate_mpeg4_vol(struct v4l2_ctrl_mpeg4_vol *vol)
+@@ -1136,7 +1136,8 @@ static int validate_mpeg4_vol(struct v4l2_ctrl_mpeg4_vol *vol)
  			   V4L2_MPEG4_VOL_FLAG_QUARTER_SAMPLE |
  			   V4L2_MPEG4_VOL_FLAG_RESYNC_MARKER_DISABLE |
  			   V4L2_MPEG4_VOL_FLAG_DATA_PARTITIONED |
@@ -54,10 +53,10 @@ index 1686a8b..81d323a 100644
  
  	/* Reversible VLCs are only used with data partitioning. */
 diff --git a/include/uapi/linux/v4l2-controls.h b/include/uapi/linux/v4l2-controls.h
-index 9c42261..38938fa 100644
+index 133d44dc278f..9ae4037ad5a4 100644
 --- a/include/uapi/linux/v4l2-controls.h
 +++ b/include/uapi/linux/v4l2-controls.h
-@@ -4114,6 +4114,7 @@ struct v4l2_ctrl_vc1_slice_params {
+@@ -3553,6 +3553,7 @@ struct v4l2_ctrl_av1_film_grain {
  #define V4L2_MPEG4_VOL_FLAG_RESYNC_MARKER_DISABLE	0x08
  #define V4L2_MPEG4_VOL_FLAG_DATA_PARTITIONED		0x10
  #define V4L2_MPEG4_VOL_FLAG_REVERSIBLE_VLC		0x20
@@ -65,6 +64,3 @@ index 9c42261..38938fa 100644
  
  #define V4L2_MPEG4_SPRITE_ENABLE_NONE			0
  #define V4L2_MPEG4_SPRITE_ENABLE_GMC			2
--- 
-2.55.0
-

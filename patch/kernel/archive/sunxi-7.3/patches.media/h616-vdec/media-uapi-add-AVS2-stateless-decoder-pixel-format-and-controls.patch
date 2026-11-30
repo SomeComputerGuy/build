@@ -1,7 +1,7 @@
-From d0aa5a388df4038564a7cecbefcb32c6566b0f78 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Mon, 2 Nov 2026 22:26:42 +0000
-Subject: media: uapi: add AVS2 stateless decoder pixel format and
+Date: Thu, 5 Nov 2026 06:01:44 +0000
+Subject: [PATCH 2/7] media: uapi: add AVS2 stateless decoder pixel format and
  controls
 
 Add the V4L2_PIX_FMT_AVS2_FRAME pixel format and four stateless codec
@@ -25,21 +25,10 @@ the offset of the first slice.
 The controls take the CID range at the stateless codec base + 900 and
 the control types 0x02c0 to 0x02c3.
 
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-v6: documentation only, no change to the controls or their layout. Shared
-    with a second backend (Rockchip rkvdec VDPU381), bit-exact on v5:
-    - ref_poc: always filled, may be ignored by hardware that keeps the
-      reference picture order counts itself;
-    - ALF coefficients as coded, drivers derive the centre tap (9.12.2);
-    - weighting quantization matrices in raster order, drivers convert
-      (no weighting quantization stream tested yet);
-    - 10-bit output not tied to one capture format;
-    - field coded sequences rejected by the current drivers.
-
  .../userspace-api/media/v4l/biblio.rst        |  10 +
- .../media/v4l/ext-ctrls-codec-stateless.rst   | 371 ++++++++++++++++++
+ .../media/v4l/ext-ctrls-codec-stateless.rst   | 372 ++++++++++++++++++
  .../media/v4l/pixfmt-compressed.rst           |  17 +
  .../media/v4l/videodev2.h.rst.exceptions      |   4 +
  .../media/v4l/vidioc-g-ext-ctrls.rst          |  16 +
@@ -48,17 +37,17 @@ v6: documentation only, no change to the controls or their layout. Shared
  drivers/media/v4l2-core/v4l2-ctrls-defs.c     |  16 +
  drivers/media/v4l2-core/v4l2-ioctl.c          |   1 +
  include/media/v4l2-ctrls.h                    |   8 +
- include/uapi/linux/v4l2-controls.h            | 237 +++++++++++
+ include/uapi/linux/v4l2-controls.h            | 238 +++++++++++
  include/uapi/linux/videodev2.h                |   6 +
- 12 files changed, 889 insertions(+)
+ 12 files changed, 891 insertions(+)
 
 diff --git a/Documentation/userspace-api/media/v4l/biblio.rst b/Documentation/userspace-api/media/v4l/biblio.rst
-index 0510aee5b..1dcfc7d38 100644
+index 9721247e66ef..562afd850ff4 100644
 --- a/Documentation/userspace-api/media/v4l/biblio.rst
 +++ b/Documentation/userspace-api/media/v4l/biblio.rst
-@@ -86,6 +86,16 @@ ITU-T Rec. H.263
+@@ -440,6 +440,16 @@ VP9
  
- :author:    International Telecommunication Union (http://www.itu.ch)
+ :author:    Adrian Grange (Google), Peter de Rivaz (Argon Design), Jonathan Hunt (Argon Design)
  
 +.. _avs2:
 +
@@ -70,17 +59,17 @@ index 0510aee5b..1dcfc7d38 100644
 +
 +:author:    Standardization Administration of China (http://www.sac.gov.cn)
 +
- .. _vc1:
+ .. _av1:
  
- SMPTE 421M
+ AV1
 diff --git a/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst b/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
-index 7ce03eba5..a8fd59d9c 100644
+index d7a3b8ef03a7..96ba971f4702 100644
 --- a/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
 +++ b/Documentation/userspace-api/media/v4l/ext-ctrls-codec-stateless.rst
-@@ -5733,3 +5733,374 @@ frame-interlaced picture both elements are equal.
-     * - __u8
-       - ``reserved``
-       - Applications and drivers must set this to zero.
+@@ -4287,3 +4287,375 @@ AV1 Tx mode as described in section 6.8.21 "TX mode semantics" of :ref:`av1`.
+         (see the semantics for color_range for an explanation of studio swing).
+         If not set, indicates that clipping to the full range shall be applied
+         to the sample values after adding the film grain.
 +
 +.. _v4l2-codec-stateless-avs2:
 +
@@ -125,16 +114,17 @@ index 7ce03eba5..a8fd59d9c 100644
 +      - chroma_format, 1 for 4:2:0.
 +    * - __u8
 +      - ``sample_precision``
-+      - sample_precision: 1 for 8-bit and 2 for 10-bit samples. The capture
-+	formats a driver offers depend on it, so the application sets this
-+	control before it enumerates or sets the capture format. A 10-bit
-+	stream is not tied to one capture format: drivers offer what their
-+	hardware writes, for example a packed 10-bit format, P010 or a
-+	compressed format.
++      - sample_precision: 1 for 8-bit and 2 for 10-bit samples.
 +    * - __u8
 +      - ``encoding_precision``
 +      - encoding_precision: 1 for 8-bit and 2 for 10-bit coding. Set to 1
-+	when the profile has no encoding_precision.
++	when the profile has no encoding_precision. Pictures are decoded at
++	this precision, also when it is higher than sample_precision. The
++	capture formats a driver offers depend on it, so the application
++	sets this control before it enumerates or sets the capture format.
++	A 10-bit stream is not tied to one capture format: drivers offer
++	what their hardware writes, for example a packed 10-bit format, P010
++	or a compressed format.
 +    * - __u8
 +      - ``lcu_size``
 +      - lcu_size, the base 2 logarithm of the largest coding unit size, 4
@@ -453,13 +443,13 @@ index 7ce03eba5..a8fd59d9c 100644
 +      - ``reserved[6]``
 +      - Applications and drivers must set this to zero.
 diff --git a/Documentation/userspace-api/media/v4l/pixfmt-compressed.rst b/Documentation/userspace-api/media/v4l/pixfmt-compressed.rst
-index 652ef0fdc..1c9a81b38 100644
+index 235f955d3cd5..5be9c5032cc2 100644
 --- a/Documentation/userspace-api/media/v4l/pixfmt-compressed.rst
 +++ b/Documentation/userspace-api/media/v4l/pixfmt-compressed.rst
-@@ -189,6 +189,23 @@ Compressed Formats
- 	coding of Sorenson Spark, whose version is given by the
- 	``spk_version`` field of the ``V4L2_CID_STATELESS_H263_PICTURE``
- 	control.
+@@ -275,6 +275,23 @@ Compressed Formats
+         of macroblocks to decode a full corresponding frame to the matching
+         capture buffer.
+ 
 +    * .. _V4L2-PIX-FMT-AVS2-FRAME:
 +
 +      - ``V4L2_PIX_FMT_AVS2_FRAME``
@@ -477,17 +467,17 @@ index 652ef0fdc..1c9a81b38 100644
 +	its picture header and all its slices, with their start codes, as found
 +	in the elementary stream. Sequence headers, extensions and user data may
 +	precede the picture header.
-     * .. _V4L2-PIX-FMT-VC1-ANNEX-G:
+     * .. _V4L2-PIX-FMT-AV1:
  
-       - ``V4L2_PIX_FMT_VC1_ANNEX_G``
+       - ``V4L2_PIX_FMT_AV1``
 diff --git a/Documentation/userspace-api/media/v4l/videodev2.h.rst.exceptions b/Documentation/userspace-api/media/v4l/videodev2.h.rst.exceptions
-index 02a8ac574..cf7c891b9 100644
+index 6182b4e2d2ee..675572fc801e 100644
 --- a/Documentation/userspace-api/media/v4l/videodev2.h.rst.exceptions
 +++ b/Documentation/userspace-api/media/v4l/videodev2.h.rst.exceptions
-@@ -183,6 +183,10 @@ replace symbol V4L2_CTRL_TYPE_MPEG4_QUANTISATION :c:type:`V4L.v4l2_ctrl_type`
- replace symbol V4L2_CTRL_TYPE_MPEG4_SLICE_PARAMS :c:type:`V4L.v4l2_ctrl_type`
- replace symbol V4L2_CTRL_TYPE_H263_PICTURE :c:type:`V4L.v4l2_ctrl_type`
- replace symbol V4L2_CTRL_TYPE_H263_SLICE_PARAMS :c:type:`V4L.v4l2_ctrl_type`
+@@ -172,6 +172,10 @@ replace symbol V4L2_CTRL_TYPE_AV1_SEQUENCE :c:type:`V4L.v4l2_ctrl_type`
+ replace symbol V4L2_CTRL_TYPE_AV1_TILE_GROUP_ENTRY :c:type:`V4L.v4l2_ctrl_type`
+ replace symbol V4L2_CTRL_TYPE_AV1_FRAME :c:type:`V4L.v4l2_ctrl_type`
+ replace symbol V4L2_CTRL_TYPE_AV1_FILM_GRAIN :c:type:`V4L.v4l2_ctrl_type`
 +replace symbol V4L2_CTRL_TYPE_AVS2_SEQUENCE :c:type:`V4L.v4l2_ctrl_type`
 +replace symbol V4L2_CTRL_TYPE_AVS2_PICTURE :c:type:`V4L.v4l2_ctrl_type`
 +replace symbol V4L2_CTRL_TYPE_AVS2_WEIGHT_QUANT :c:type:`V4L.v4l2_ctrl_type`
@@ -496,13 +486,13 @@ index 02a8ac574..cf7c891b9 100644
  # V4L2 capability defines
  replace define V4L2_CAP_VIDEO_CAPTURE device-capabilities
 diff --git a/Documentation/userspace-api/media/v4l/vidioc-g-ext-ctrls.rst b/Documentation/userspace-api/media/v4l/vidioc-g-ext-ctrls.rst
-index 752f0a8c6..070645d34 100644
+index d78328152b75..5256101ae410 100644
 --- a/Documentation/userspace-api/media/v4l/vidioc-g-ext-ctrls.rst
 +++ b/Documentation/userspace-api/media/v4l/vidioc-g-ext-ctrls.rst
-@@ -346,6 +346,22 @@ still cause this situation.
-       - ``p_h263_slice_params``
-       - A pointer to a struct :c:type:`v4l2_ctrl_h263_slice_params`. Valid if this control is
-         of type ``V4L2_CTRL_TYPE_H263_SLICE_PARAMS``.
+@@ -302,6 +302,22 @@ still cause this situation.
+       - ``p_av1_film_grain``
+       - A pointer to a struct :c:type:`v4l2_ctrl_av1_film_grain`. Valid if this control is
+         of type ``V4L2_CTRL_TYPE_AV1_FILM_GRAIN``.
 +    * - struct :c:type:`v4l2_ctrl_avs2_sequence` *
 +      - ``p_avs2_sequence``
 +      - A pointer to a struct :c:type:`v4l2_ctrl_avs2_sequence`. Valid if this control is
@@ -523,13 +513,13 @@ index 752f0a8c6..070645d34 100644
        - ``p_hdr10_cll_info``
        - A pointer to a struct :c:type:`v4l2_ctrl_hdr10_cll_info`. Valid if this control is
 diff --git a/Documentation/userspace-api/media/v4l/vidioc-queryctrl.rst b/Documentation/userspace-api/media/v4l/vidioc-queryctrl.rst
-index e1e9c2217..9e61dd805 100644
+index 82c8b52e771c..814a492aa70b 100644
 --- a/Documentation/userspace-api/media/v4l/vidioc-queryctrl.rst
 +++ b/Documentation/userspace-api/media/v4l/vidioc-queryctrl.rst
-@@ -645,6 +645,30 @@ See also the examples in :ref:`control`.
+@@ -579,6 +579,30 @@ See also the examples in :ref:`control`.
        - n/a
-       - A struct :c:type:`v4l2_ctrl_h263_slice_params`, containing H.263 or
- 	Sorenson Spark GOB and slice parameters for stateless video decoders.
+       - A struct :c:type:`v4l2_ctrl_av1_film_grain`, containing AV1 Film Grain
+         parameters for stateless video decoders.
 +    * - ``V4L2_CTRL_TYPE_AVS2_SEQUENCE``
 +      - n/a
 +      - n/a
@@ -558,21 +548,21 @@ index e1e9c2217..9e61dd805 100644
  .. raw:: latex
  
 diff --git a/drivers/media/v4l2-core/v4l2-ctrls-core.c b/drivers/media/v4l2-core/v4l2-ctrls-core.c
-index e3c13990f..f77c84326 100644
+index 47fb60b1f0c0..8fea3c62db92 100644
 --- a/drivers/media/v4l2-core/v4l2-ctrls-core.c
 +++ b/drivers/media/v4l2-core/v4l2-ctrls-core.c
-@@ -146,6 +146,8 @@ static void std_init_compound(const struct v4l2_ctrl *ctrl, u32 idx,
- 	struct v4l2_ctrl_mpeg4_quantisation *p_mpeg4_quant;
- 	struct v4l2_ctrl_h263_picture *p_h263_picture;
- 	struct v4l2_ctrl_h263_slice_params *p_h263_slice;
+@@ -116,6 +116,8 @@ static void std_init_compound(const struct v4l2_ctrl *ctrl, u32 idx,
+ 	struct v4l2_ctrl_h264_scaling_matrix *p_h264_scaling_matrix;
+ 	struct v4l2_ctrl_av1_sequence *p_av1_sequence;
+ 	struct v4l2_ctrl_hevc_sps *p_hevc_sps;
 +	struct v4l2_ctrl_avs2_sequence *p_avs2_sequence;
 +	struct v4l2_ctrl_avs2_weight_quant *p_avs2_weight_quant;
  	void *p = ptr.p + idx * ctrl->elem_size;
  
  	if (ctrl->p_def.p_const)
-@@ -257,6 +259,29 @@ static void std_init_compound(const struct v4l2_ctrl *ctrl, u32 idx,
- 
- 		p_h263_slice->quant_scale = 1;
+@@ -172,6 +174,29 @@ static void std_init_compound(const struct v4l2_ctrl *ctrl, u32 idx,
+ 		p_av1_sequence->flags |= V4L2_AV1_SEQUENCE_FLAG_SUBSAMPLING_X |
+ 					 V4L2_AV1_SEQUENCE_FLAG_SUBSAMPLING_Y;
  		break;
 +	case V4L2_CTRL_TYPE_AVS2_SEQUENCE:
 +		p_avs2_sequence = p;
@@ -600,9 +590,9 @@ index e3c13990f..f77c84326 100644
  	case V4L2_CTRL_TYPE_FWHT_PARAMS:
  		p_fwht_params = p;
  		p_fwht_params->version = V4L2_FWHT_VERSION;
-@@ -576,6 +601,18 @@ void v4l2_ctrl_type_op_log(const struct v4l2_ctrl *ctrl)
- 	case V4L2_CTRL_TYPE_H263_SLICE_PARAMS:
- 		pr_cont("H263_SLICE_PARAMS");
+@@ -458,6 +483,18 @@ void v4l2_ctrl_type_op_log(const struct v4l2_ctrl *ctrl)
+ 	case V4L2_CTRL_TYPE_AV1_FILM_GRAIN:
+ 		pr_cont("AV1_FILM_GRAIN");
  		break;
 +	case V4L2_CTRL_TYPE_AVS2_SEQUENCE:
 +		pr_cont("AVS2_SEQUENCE");
@@ -619,7 +609,7 @@ index e3c13990f..f77c84326 100644
  	case V4L2_CTRL_TYPE_RECT:
  		pr_cont("(%d,%d)/%ux%u",
  			ptr.p_rect->left, ptr.p_rect->top,
-@@ -1420,6 +1457,128 @@ static int validate_h263_slice_params(struct v4l2_ctrl_h263_slice_params *slice)
+@@ -980,6 +1017,128 @@ static int validate_av1_sequence(struct v4l2_ctrl_av1_sequence *s)
  	return 0;
  }
  
@@ -748,10 +738,10 @@ index e3c13990f..f77c84326 100644
  /*
   * Compound controls validation requires setting unused fields/flags to zero
   * in order to properly detect unchanged controls with v4l2_ctrl_type_op_equal's
-@@ -1887,6 +2046,14 @@ static int std_validate_compound(const struct v4l2_ctrl *ctrl, u32 idx,
- 		return validate_h263_picture(p);
- 	case V4L2_CTRL_TYPE_H263_SLICE_PARAMS:
- 		return validate_h263_slice_params(p);
+@@ -1423,6 +1582,14 @@ static int std_validate_compound(const struct v4l2_ctrl *ctrl, u32 idx,
+ 		break;
+ 	case V4L2_CTRL_TYPE_AV1_FILM_GRAIN:
+ 		return validate_av1_film_grain(p);
 +	case V4L2_CTRL_TYPE_AVS2_SEQUENCE:
 +		return validate_avs2_sequence(p);
 +	case V4L2_CTRL_TYPE_AVS2_PICTURE:
@@ -763,9 +753,9 @@ index e3c13990f..f77c84326 100644
  
  	case V4L2_CTRL_TYPE_AREA:
  		area = p;
-@@ -2644,6 +2811,18 @@ static struct v4l2_ctrl *v4l2_ctrl_new(struct v4l2_ctrl_handler *hdl,
- 	case V4L2_CTRL_TYPE_H263_SLICE_PARAMS:
- 		elem_size = sizeof(struct v4l2_ctrl_h263_slice_params);
+@@ -2147,6 +2314,18 @@ static struct v4l2_ctrl *v4l2_ctrl_new(struct v4l2_ctrl_handler *hdl,
+ 	case V4L2_CTRL_TYPE_AV1_FILM_GRAIN:
+ 		elem_size = sizeof(struct v4l2_ctrl_av1_film_grain);
  		break;
 +	case V4L2_CTRL_TYPE_AVS2_SEQUENCE:
 +		elem_size = sizeof(struct v4l2_ctrl_avs2_sequence);
@@ -783,13 +773,13 @@ index e3c13990f..f77c84326 100644
  		elem_size = sizeof(struct v4l2_area);
  		break;
 diff --git a/drivers/media/v4l2-core/v4l2-ctrls-defs.c b/drivers/media/v4l2-core/v4l2-ctrls-defs.c
-index 8dc9494a4..a7e9207ef 100644
+index e062f2088490..c084e01f2d6a 100644
 --- a/drivers/media/v4l2-core/v4l2-ctrls-defs.c
 +++ b/drivers/media/v4l2-core/v4l2-ctrls-defs.c
-@@ -1277,6 +1277,10 @@ const char *v4l2_ctrl_get_name(u32 id)
- 	case V4L2_CID_STATELESS_MPEG4_QUIRKS:			return "MPEG-4 Encoder Quirks";
- 	case V4L2_CID_STATELESS_H263_PICTURE:			return "H.263 Picture";
- 	case V4L2_CID_STATELESS_H263_SLICE_PARAMS:		return "H.263 Slice Parameters";
+@@ -1242,6 +1242,10 @@ const char *v4l2_ctrl_get_name(u32 id)
+ 	case V4L2_CID_STATELESS_AV1_TILE_GROUP_ENTRY:		return "AV1 Tile Group Entry";
+ 	case V4L2_CID_STATELESS_AV1_FRAME:			return "AV1 Frame Parameters";
+ 	case V4L2_CID_STATELESS_AV1_FILM_GRAIN:			return "AV1 Film Grain";
 +	case V4L2_CID_STATELESS_AVS2_SEQUENCE:			return "AVS2 Sequence Header";
 +	case V4L2_CID_STATELESS_AVS2_PICTURE:			return "AVS2 Picture Header";
 +	case V4L2_CID_STATELESS_AVS2_WEIGHT_QUANT:	return "AVS2 Weight Quant Matrices";
@@ -797,9 +787,9 @@ index 8dc9494a4..a7e9207ef 100644
  
  	/* Colorimetry controls */
  	/* Keep the order of the 'case's the same as in v4l2-controls.h! */
-@@ -1688,6 +1692,18 @@ void v4l2_ctrl_fill(u32 id, const char **name, enum v4l2_ctrl_type *type,
- 		*type = V4L2_CTRL_TYPE_H263_SLICE_PARAMS;
- 		*flags |= V4L2_CTRL_FLAG_DYNAMIC_ARRAY;
+@@ -1612,6 +1616,18 @@ void v4l2_ctrl_fill(u32 id, const char **name, enum v4l2_ctrl_type *type,
+ 	case V4L2_CID_STATELESS_AV1_FILM_GRAIN:
+ 		*type = V4L2_CTRL_TYPE_AV1_FILM_GRAIN;
  		break;
 +	case V4L2_CID_STATELESS_AVS2_SEQUENCE:
 +		*type = V4L2_CTRL_TYPE_AVS2_SEQUENCE;
@@ -817,25 +807,25 @@ index 8dc9494a4..a7e9207ef 100644
  		*type = V4L2_CTRL_TYPE_AREA;
  		*flags |= V4L2_CTRL_FLAG_READ_ONLY;
 diff --git a/drivers/media/v4l2-core/v4l2-ioctl.c b/drivers/media/v4l2-core/v4l2-ioctl.c
-index 672afd24d..cd019f450 100644
+index 17ba1ae70735..9a96dc9308e9 100644
 --- a/drivers/media/v4l2-core/v4l2-ioctl.c
 +++ b/drivers/media/v4l2-core/v4l2-ioctl.c
-@@ -1517,6 +1517,7 @@ static void v4l_fill_fmtdesc(struct v4l2_fmtdesc *fmt)
- 		case V4L2_PIX_FMT_MPEG4_SLICE:	descr = "MPEG-4 Part 2 Parsed VOP Data"; break;
- 		case V4L2_PIX_FMT_H263_SLICE:	descr = "H.263 Parsed Picture Data"; break;
- 		case V4L2_PIX_FMT_SPK_SLICE:	descr = "Sorenson Spark Parsed Data"; break;
+@@ -1546,6 +1546,7 @@ static void v4l_fill_fmtdesc(struct v4l2_fmtdesc *fmt)
+ 		case V4L2_PIX_FMT_QC10C:	descr = "QCOM Compressed 10-bit Format"; break;
+ 		case V4L2_PIX_FMT_AJPG:		descr = "Aspeed JPEG"; break;
+ 		case V4L2_PIX_FMT_AV1_FRAME:	descr = "AV1 Frame"; break;
 +		case V4L2_PIX_FMT_AVS2_FRAME:	descr = "AVS2 Frame"; break;
- 		case V4L2_PIX_FMT_VP8:		descr = "VP8"; break;
- 		case V4L2_PIX_FMT_VP8_FRAME:    descr = "VP8 Frame"; break;
- 		case V4L2_PIX_FMT_VP9:		descr = "VP9"; break;
+ 		case V4L2_PIX_FMT_AV1:		descr = "AV1 OBU Stream"; break;
+ 		case V4L2_PIX_FMT_MT2110T:	descr = "Mediatek 10bit Tile Mode"; break;
+ 		case V4L2_PIX_FMT_MT2110R:	descr = "Mediatek 10bit Raster Mode"; break;
 diff --git a/include/media/v4l2-ctrls.h b/include/media/v4l2-ctrls.h
-index 2676017c8..296bc522d 100644
+index 327976b14d50..4a03b91fa886 100644
 --- a/include/media/v4l2-ctrls.h
 +++ b/include/media/v4l2-ctrls.h
-@@ -67,6 +67,10 @@ struct video_device;
-  * @p_mpeg4_slice_params:	Pointer to an MPEG-4 slice parameters structure.
-  * @p_h263_picture:		Pointer to an H.263 picture structure.
-  * @p_h263_slice_params:	Pointer to an H.263 slice parameters structure.
+@@ -56,6 +56,10 @@ struct video_device;
+  * @p_av1_tile_group_entry:	Pointer to an AV1 tile group entry structure.
+  * @p_av1_frame:		Pointer to an AV1 frame structure.
+  * @p_av1_film_grain:		Pointer to an AV1 film grain structure.
 + * @p_avs2_sequence:		Pointer to an AVS2 sequence header structure.
 + * @p_avs2_picture:		Pointer to an AVS2 picture header structure.
 + * @p_avs2_weight_quant:	Pointer to an AVS2 weighting quantization structure.
@@ -843,10 +833,10 @@ index 2676017c8..296bc522d 100644
   * @p_rect:			Pointer to a rectangle.
   * @p:				Pointer to a compound value.
   * @p_const:			Pointer to a constant compound value.
-@@ -112,6 +116,10 @@ union v4l2_ctrl_ptr {
- 	struct v4l2_ctrl_mpeg4_slice_params *p_mpeg4_slice_params;
- 	struct v4l2_ctrl_h263_picture *p_h263_picture;
- 	struct v4l2_ctrl_h263_slice_params *p_h263_slice_params;
+@@ -90,6 +94,10 @@ union v4l2_ctrl_ptr {
+ 	struct v4l2_ctrl_av1_tile_group_entry *p_av1_tile_group_entry;
+ 	struct v4l2_ctrl_av1_frame *p_av1_frame;
+ 	struct v4l2_ctrl_av1_film_grain *p_av1_film_grain;
 +	struct v4l2_ctrl_avs2_sequence *p_avs2_sequence;
 +	struct v4l2_ctrl_avs2_picture *p_avs2_picture;
 +	struct v4l2_ctrl_avs2_weight_quant *p_avs2_weight_quant;
@@ -855,11 +845,11 @@ index 2676017c8..296bc522d 100644
  	void *p;
  	const void *p_const;
 diff --git a/include/uapi/linux/v4l2-controls.h b/include/uapi/linux/v4l2-controls.h
-index 032076c3f..f6fb23036 100644
+index affec0ab4781..2b35f5d48fb3 100644
 --- a/include/uapi/linux/v4l2-controls.h
 +++ b/include/uapi/linux/v4l2-controls.h
-@@ -4294,6 +4294,243 @@ struct v4l2_ctrl_h263_slice_params {
- 	__u8	reserved;
+@@ -3542,6 +3542,244 @@ struct v4l2_ctrl_av1_film_grain {
+ 	__u8 reserved[4];
  };
  
 +/* Stateless AVS2 (GB/T 33475.2, IEEE 1857.4) decoder controls */
@@ -907,10 +897,11 @@ index 032076c3f..f6fb23036 100644
 + * @level_id: level_id.
 + * @chroma_format: chroma_format, 1 for 4:2:0.
 + * @sample_precision: sample_precision: 1 for 8-bit, 2 for 10-bit samples.
-+ *	The capture formats offered depend on it; 10-bit output is not tied
-+ *	to one format (packed 10-bit, P010 or compressed, per driver).
 + * @encoding_precision: encoding_precision: 1 for 8-bit, 2 for 10-bit
-+ *	coding. Set to 1 when the profile has no encoding_precision.
++ *	coding. Set to 1 when the profile has no encoding_precision. Pictures
++ *	are decoded at this precision, and the capture formats offered depend
++ *	on it; 10-bit output is not tied to one format (packed 10-bit, P010 or
++ *	compressed, per driver).
 + * @lcu_size: lcu_size, the base 2 logarithm of the largest coding unit
 + *	size, 4 to 6.
 + * @picture_reorder_delay: picture_reorder_delay, 0 when LOW_DELAY is set.
@@ -1103,21 +1094,21 @@ index 032076c3f..f6fb23036 100644
  #ifndef __KERNEL__
  #define V4L2_CTRL_CLASS_MPEG            V4L2_CTRL_CLASS_CODEC
 diff --git a/include/uapi/linux/videodev2.h b/include/uapi/linux/videodev2.h
-index 0a35da683..a7d37d598 100644
+index 5373dba640fa..80611401472e 100644
 --- a/include/uapi/linux/videodev2.h
 +++ b/include/uapi/linux/videodev2.h
-@@ -783,6 +783,7 @@ struct v4l2_pix_format {
- #define V4L2_PIX_FMT_MPEG4_SLICE v4l2_fourcc('M', 'G', '4', 'S') /* MPEG-4 Part 2 parsed VOP data */
- #define V4L2_PIX_FMT_H263_SLICE v4l2_fourcc('S', '2', '6', '3') /* H.263 parsed picture data */
- #define V4L2_PIX_FMT_SPK_SLICE v4l2_fourcc('S', 'P', 'K', 'S') /* Sorenson Spark parsed picture data */
+@@ -775,6 +775,7 @@ struct v4l2_pix_format {
+ #define V4L2_PIX_FMT_H264_SLICE v4l2_fourcc('S', '2', '6', '4') /* H264 parsed slices */
+ #define V4L2_PIX_FMT_HEVC_SLICE v4l2_fourcc('S', '2', '6', '5') /* HEVC parsed slices */
+ #define V4L2_PIX_FMT_AV1_FRAME v4l2_fourcc('A', 'V', '1', 'F') /* AV1 parsed frame */
 +#define V4L2_PIX_FMT_AVS2_FRAME v4l2_fourcc('A', 'V', 'S', '2') /* AVS2 parsed frame */
  #define V4L2_PIX_FMT_AV1      v4l2_fourcc('A', 'V', '0', '1') /* AV1 */
  #define V4L2_PIX_FMT_SPK      v4l2_fourcc('S', 'P', 'K', '0') /* Sorenson Spark */
  #define V4L2_PIX_FMT_RV30     v4l2_fourcc('R', 'V', '3', '0') /* RealVideo 8 */
-@@ -2031,6 +2032,11 @@ enum v4l2_ctrl_type {
- 
- 	V4L2_CTRL_TYPE_H263_PICTURE		= 0x02b0,
- 	V4L2_CTRL_TYPE_H263_SLICE_PARAMS	= 0x02b1,
+@@ -1997,6 +1998,11 @@ enum v4l2_ctrl_type {
+ 	V4L2_CTRL_TYPE_AV1_TILE_GROUP_ENTRY = 0x281,
+ 	V4L2_CTRL_TYPE_AV1_FRAME	    = 0x282,
+ 	V4L2_CTRL_TYPE_AV1_FILM_GRAIN	    = 0x283,
 +
 +	V4L2_CTRL_TYPE_AVS2_SEQUENCE		= 0x02c0,
 +	V4L2_CTRL_TYPE_AVS2_PICTURE		= 0x02c1,
@@ -1126,6 +1117,3 @@ index 0a35da683..a7d37d598 100644
  };
  
  /*  Used in the VIDIOC_QUERYCTRL ioctl for querying controls */
--- 
-Armbian
-
