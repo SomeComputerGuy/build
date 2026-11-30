@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 22:00:00 +0000
+Subject: [PATCH] media: cedrus: jpeg: sync the 4:1:1 chroma buffer for the device
+
+dma_alloc_noncoherent() zeroes the 4:1:1 chroma bounce buffer through
+the CPU cache and does not clean it. A line written back after the
+decoder has stored its output replaces 64 bytes of chroma with zeroes.
+
+Sync the buffer for the device before each job, as the DMA API asks.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
+index 261a344..d380175 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
+@@ -450,6 +450,10 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 				return -ENOMEM;
+ 			ctx->codec.jpeg.chroma_buf_size = need;
+ 		}
++		dma_sync_single_for_device(dev->dev,
++					   ctx->codec.jpeg.chroma_buf_dma,
++					   ctx->codec.jpeg.chroma_buf_size,
++					   DMA_FROM_DEVICE);
+ 		dst_chroma_addr = ctx->codec.jpeg.chroma_buf_dma;
+ 	}
+ 
