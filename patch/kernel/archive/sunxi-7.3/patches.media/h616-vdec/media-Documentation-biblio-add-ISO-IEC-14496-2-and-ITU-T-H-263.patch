@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Fri, 9 Oct 2026 03:43:30 +0200
-Subject: media: Documentation: biblio: add ISO/IEC 14496-2 and
+Subject: [PATCH 5/7] media: Documentation: biblio: add ISO/IEC 14496-2 and
  ITU-T H.263
 
 Add the MPEG-4 Part 2 (Visual) and H.263 specifications to the
@@ -13,7 +13,7 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
  1 file changed, 20 insertions(+)
 
 diff --git a/Documentation/userspace-api/media/v4l/biblio.rst b/Documentation/userspace-api/media/v4l/biblio.rst
-index 111111111111..222222222222 100644
+index ced1a87f2bb9..6ae4492b3a00 100644
 --- a/Documentation/userspace-api/media/v4l/biblio.rst
 +++ b/Documentation/userspace-api/media/v4l/biblio.rst
 @@ -66,6 +66,26 @@ ISO 13818-2
@@ -40,9 +40,6 @@ index 111111111111..222222222222 100644
 +
 +:author:    International Telecommunication Union (http://www.itu.ch)
 +
- .. _vc1:
+ .. _itu470:
  
- SMPTE 421M
--- 
-Armbian
-
+ ITU BT.470
