@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 22:00:00 +0000
+Subject: [PATCH] media: cedrus: size AFBC buffers for 64-line coding blocks
+
+The H.265 decoder writes whole CTB rows into an AFBC surface. With
+64x64 CTBs and a height that is not a multiple of 64 (480, 720 or 1040
+lines), it writes past the end of the 8-bit and 10-bit AFBC buffers.
+
+Size both from the height aligned to 64 lines.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index 2e60f65..c7fd5ac 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -624,13 +624,12 @@ static inline bool cedrus_fmt_is_scaled(struct cedrus_ctx *ctx,
+ 
+ /*
+  * Size of a 10-bit YUV 4:2:0 AFBC 16x16 split surface. The decoders write
+- * the picture, coded in whole 8x8 blocks, up to 8 lines down (4 for H.265,
+- * 8 for AVS2, see cedrus_dst_picture_top()), so the surface covers the
+- * aligned height plus 8 lines.
++ * whole coding blocks of up to 64 lines (H.265 CTBs), shifted down by up
++ * to 8 lines (4 for H.265, 8 for AVS2, see cedrus_dst_picture_top()).
+  */
+ static inline u32 cedrus_afbc_10_size(unsigned int width, unsigned int height)
+ {
+-	return DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(ALIGN(height, 8) + 8, 16) *
++	return DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(ALIGN(height, 64) + 8, 16) *
+ 	       (512 + 16) + 32 + SZ_1K;
+ }
+ 
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+index 50bac24..c3bc3d9 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -378,12 +378,12 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
+ 		bytesperline = 0;
+ 
+ 		/*
+-		 * The decoders write whole macroblock rows below the 4 rows
+-		 * above the picture (cedrus_dst_picture_top()): a 1080 line
+-		 * H.264 format takes 1088 + 4 lines.
++		 * The decoders write whole coding blocks of up to 64 lines
++		 * (H.265 CTBs), shifted down by the 4 rows above the picture
++		 * (cedrus_dst_picture_top()).
+ 		 */
+ 		sizeimage = DIV_ROUND_UP(width, 16) *
+-			    DIV_ROUND_UP(ALIGN(height, 16) + 4, 16) *
++			    DIV_ROUND_UP(ALIGN(height, 64) + 4, 16) *
+ 			    (384 + 16) + 32 + SZ_1K;
+ 
+ 		break;
