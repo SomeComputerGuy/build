@@ -1,7 +1,10 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5aae0639bcc657e017509cf284eb8b47bc34b590 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sat, 14 Nov 2026 19:10:14 +0000
-Subject: clk: sunxi-ng: h616: Gate the PLLs with their output enable bit
+Date: Mon, 16 Nov 2026 08:45:07 +0000
+Subject: [PATCH] clk: sunxi-ng: h616: Gate the PLLs with their output enable
+ bit
+
+commit 5aae0639bcc657e017509cf284eb8b47bc34b590 upstream.
 
 Gate the H616 PLLs with the output enable bit (27) instead of the enable
 bit (31), which powers the PLL down, as the manual (3.3.3.6) recommends
@@ -11,11 +14,15 @@ On an Orange Pi Zero2, powering pll-video0 down at 453 MHz crashes the
 CPU doing the write.
 
 Fixes: 88dde5e23da1 ("clk: sunxi-ng: Add support for the Allwinner H616 CCU")
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Link: https://patch.msgid.link/20261116-h616-pll-output-gate-v2-1-a418026ffae6@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun50i-h616.c | 28 +++++++++++++-------------
+ 1 file changed, 14 insertions(+), 14 deletions(-)
 
 diff --git a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
-index 91ad450..332013b 100644
+index c5e5b3f78846..4037c5f022a8 100644
 --- a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
 +++ b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
 @@ -36,7 +36,7 @@
@@ -126,7 +133,7 @@ index 91ad450..332013b 100644
  	.lock		= BIT(28),
  	.n		= _SUNXI_CCU_MULT_MIN(8, 8, 12),
  	.m		= _SUNXI_CCU_DIV(16, 6),
-@@ -1195,10 +1195,10 @@ static int sun50i_h616_ccu_probe(struct platform_device *pdev)
+@@ -1183,10 +1183,10 @@ static int sun50i_h616_ccu_probe(struct platform_device *pdev)
  	if (IS_ERR(reg))
  		return PTR_ERR(reg);
  
@@ -139,6 +146,3 @@ index 91ad450..332013b 100644
  		writel(val, reg + pll_regs[i]);
  	}
  
--- 
-Armbian
-

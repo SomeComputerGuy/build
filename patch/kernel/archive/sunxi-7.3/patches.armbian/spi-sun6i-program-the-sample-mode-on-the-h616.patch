@@ -41,7 +41,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	.fifo_depth	= SUN8I_FIFO_DEPTH,
  	.has_clk_ctl	= true,
 +	.has_sample_mode = true,
- 	.mode_bits	= SPI_RX_DUAL | SPI_TX_DUAL | SPI_RX_QUAD | SPI_TX_QUAD,
+ 	.mode_bits	= SPI_RX_DUAL,
  };
  
 -- 

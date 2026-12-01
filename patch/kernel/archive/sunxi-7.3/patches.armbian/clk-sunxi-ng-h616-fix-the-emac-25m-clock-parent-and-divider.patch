@@ -1,7 +1,10 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 93797c1f8455ffd408ea843e248cda4951e53f8c Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Tue, 10 Nov 2026 05:04:52 +0000
-Subject: clk: sunxi-ng: h616: Fix the EMAC 25 MHz clock parent and divider
+Date: Tue, 10 Nov 2026 06:03:00 +0000
+Subject: [PATCH] clk: sunxi-ng: h616: Fix the EMAC 25 MHz clock parent and
+ divider
+
+commit 93797c1f8455ffd408ea843e248cda4951e53f8c upstream.
 
 The H616 user manual (v1.0, 3.3.5.86 EPHY_25M_CLK_REG, 0x0970) gives the
 EPHY 25 MHz clock as PLL_PERI0(1X) / 24, with bit 31 gating the output
@@ -16,19 +19,19 @@ and the reported rate do. On an Orange Pi Zero2, emac-25m now reads
 25000000 with pll-periph0 (600 MHz) as its parent.
 
 Fixes: 88dde5e23da1 ("clk: sunxi-ng: Add support for the Allwinner H616 CCU")
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 Acked-by: Jernej Skrabec <jernej.skrabec@gmail.com>
-Link: https://lore.kernel.org/r/20261110-h616-clk-emac-spdif-v1-1-e5e36e8963e4@gmail.com
+Link: https://patch.msgid.link/20261110-h616-clk-emac-spdif-v1-1-e5e36e8963e4@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
 ---
  drivers/clk/sunxi-ng/ccu-sun50i-h616.c | 13 +++++++++++--
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
-index 111111111111..222222222222 100644
+index 00b7811f3a84..b55509960de7 100644
 --- a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
 +++ b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
-@@ -487,8 +487,17 @@
+@@ -489,8 +489,17 @@ static SUNXI_CCU_MP_WITH_MUX_GATE(spi1_clk, "spi1", nand_spi_parents, 0x944,
  static SUNXI_CCU_GATE(bus_spi0_clk, "bus-spi0", "ahb3", 0x96c, BIT(0), 0);
  static SUNXI_CCU_GATE(bus_spi1_clk, "bus-spi1", "ahb3", 0x96c, BIT(1), 0);
  
@@ -48,6 +51,3 @@ index 111111111111..222222222222 100644
  
  static SUNXI_CCU_GATE(bus_emac0_clk, "bus-emac0", "ahb3", 0x97c, BIT(0), 0);
  static SUNXI_CCU_GATE(bus_emac1_clk, "bus-emac1", "ahb3", 0x97c, BIT(1), 0);
--- 
-Armbian
-
