@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Date: Sun, 22 Nov 2026 15:49:23 +0100
+Subject: [PATCH] net: stmmac: dwmac-sun8i: allow controlling TX and RX flow
+ control separately
+
+Currently, the sun8i flow control setup only looks at FLOW_AUTO (which
+is FLOW_RX | FLOW_TX), and enables RX/TX based on that.
+
+Allow enabling RX/TX flow control directions separately.
+
+Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Reviewed-by: Nicolai Buchwitz <nbb@tipi-net.de>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Link: https://patch.msgid.link/20261122144926.284857-2-maxime.chevallier@bootlin.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+[ net-next commit 1e38a237abdf ]
+---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index 0d966a4..07ee234 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -910,14 +910,14 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+ 	u32 v;
+ 
+ 	v = readl(ioaddr + EMAC_RX_CTL0);
+-	if (fc == FLOW_AUTO)
++	if (fc & FLOW_RX)
+ 		v |= EMAC_RX_FLOW_CTL_EN;
+ 	else
+ 		v &= ~EMAC_RX_FLOW_CTL_EN;
+ 	writel(v, ioaddr + EMAC_RX_CTL0);
+ 
+ 	v = readl(ioaddr + EMAC_TX_FLOW_CTL);
+-	if (fc == FLOW_AUTO)
++	if (fc & FLOW_TX)
+ 		v |= EMAC_TX_FLOW_CTL_EN;
+ 	else
+ 		v &= ~EMAC_TX_FLOW_CTL_EN;
+-- 
+2.55.0
+

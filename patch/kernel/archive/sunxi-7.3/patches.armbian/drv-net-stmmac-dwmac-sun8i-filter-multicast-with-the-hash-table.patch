@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 1 Dec 2026 21:30:00 +0000
-Subject: [PATCH] net: stmmac: dwmac-sun8i: filter multicast with the hash table
+Subject: [PATCH] net: stmmac: dwmac-sun8i: filter multicast with the hash
+ table
 
 sun8i_dwmac_set_filter() puts multicast addresses into the eight
 perfect address slots and falls back to promiscuous mode when unicast
@@ -11,23 +12,29 @@ of the secondary unicast addresses (macvlan), which are then dropped.
 
 Filter multicast with the 64-bit hash table (H616 UM 6.5.12-6.5.14,
 same CRC index as the Allwinner BSP driver) and keep the perfect slots
-for unicast addresses in every mode.
+for unicast addresses in every mode. Set multicast_filter_bins and
+mcast_bits_log2, so the stmmac selftests cover the hash filter.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+ .../net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 49 ++++++++++++-------
+ 1 file changed, 30 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index 252588c..c7e28fe 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-@@ -5,7 +5,9 @@
-  * Copyright (C) 2017 Corentin Labbe <clabbe.montjoie@gmail.com>
+@@ -6,7 +6,9 @@
   */
  
+ #include <linux/bitfield.h>
 +#include <linux/bitrev.h>
  #include <linux/clk.h>
 +#include <linux/crc32.h>
  #include <linux/etherdevice.h>
  #include <linux/if_vlan.h>
  #include <linux/io.h>
-@@ -188,6 +190,8 @@
+@@ -189,6 +191,8 @@ static const struct emac_variant emac_variant_h6 = {
  #define EMAC_RX_CTL1    0x28
  #define EMAC_RX_DESC_LIST 0x34
  #define EMAC_RX_FRM_FLT 0x38
@@ -36,7 +43,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #define EMAC_MDIO_CMD   0x48
  #define EMAC_MDIO_DATA  0x4C
  #define EMAC_MACADDR_HI(reg) (0x50 + (reg) * 8)
-@@ -217,6 +221,7 @@
+@@ -218,6 +222,7 @@ static const struct emac_variant emac_variant_h6 = {
  
  /* Used in EMAC_RX_FRM_FLT */
  #define EMAC_FRM_FLT_RXALL              BIT(0)
@@ -44,7 +51,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #define EMAC_FRM_FLT_MULTICAST          BIT(16)
  
  /* Used in RX_CTL1*/
-@@ -875,41 +880,45 @@
+@@ -878,41 +883,45 @@ static void sun8i_dwmac_set_filter(struct mac_device_info *hw,
  				   struct net_device *dev)
  {
  	void __iomem *ioaddr = hw->pcsr;
@@ -109,6 +116,15 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	writel(v, ioaddr + EMAC_RX_FRM_FLT);
  }
  
+@@ -1273,6 +1282,8 @@ static int sun8i_dwmac_setup(void *ppriv, struct mac_device_info *mac)
+ 	mac->mii.addr_mask = GENMASK_U32(16, 12);
+ 	mac->mii.clk_csr_mask = GENMASK_U32(22, 20);
+ 	mac->unicast_filter_entries = 8;
++	mac->multicast_filter_bins = 64;
++	mac->mcast_bits_log2 = 6;
+ 
+ 	/* Synopsys Id is not available */
+ 	priv->synopsys_id = 0;
 -- 
-2.43.0
+2.55.0
 
