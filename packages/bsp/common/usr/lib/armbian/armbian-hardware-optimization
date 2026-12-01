@@ -33,6 +33,8 @@ set_io_scheduler() {
 				;;
 			0) # flash based
 				[[ $KERNELID -lt 420 ]] && sched=noop || sched=none
+				# SD/eMMC hosts run one request at a time: with "none" a read waits behind every queued write
+				[[ $KERNELID -ge 420 && $i == mmcblk* ]] && sched=mq-deadline
 				;;
 			*)
 				continue
