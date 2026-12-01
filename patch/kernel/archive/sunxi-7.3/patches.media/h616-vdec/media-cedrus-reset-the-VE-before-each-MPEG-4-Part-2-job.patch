@@ -26,6 +26,8 @@ through the same setup.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+index 7942d49..074a421 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 @@ -24,6 +24,13 @@
@@ -42,10 +44,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  void cedrus_device_run(void *priv)
  {
  	struct cedrus_ctx *ctx = priv;
-@@ -175,13 +182,21 @@
- 	 * the registers and SRAM it uses. AVS2 shares the H.265 engine slot
- 	 * in another decoder mode (bits 31:30 of register 0x04) and is reset
- 	 * the same way.
+@@ -186,15 +193,23 @@ void cedrus_device_run(void *priv)
+ 	 * the same way, as is AVS, which shares the H.264 engine slot with
+ 	 * H.264 and VP8 in another mode (bit 28 of its control register)
+ 	 * and gives its registers there an AVS specific meaning.
 +	 *
 +	 * The MPEG-4 Part 2 engine keeps state from one picture to the next
 +	 * that no register clears: the first macroblocks of a P or S picture
@@ -59,13 +61,17 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 -	    (dev->last_src_pixelformat == V4L2_PIX_FMT_VP9_FRAME ||
 -	     ctx->src_fmt.pixelformat == V4L2_PIX_FMT_VP9_FRAME ||
 -	     dev->last_src_pixelformat == V4L2_PIX_FMT_AVS2_FRAME ||
--	     ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS2_FRAME))
+-	     ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS2_FRAME ||
+-	     dev->last_src_pixelformat == V4L2_PIX_FMT_AVS_FRAME ||
+-	     ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS_FRAME))
 +	if ((dev->last_src_pixelformat &&
 +	     dev->last_src_pixelformat != ctx->src_fmt.pixelformat &&
 +	     (dev->last_src_pixelformat == V4L2_PIX_FMT_VP9_FRAME ||
 +	      ctx->src_fmt.pixelformat == V4L2_PIX_FMT_VP9_FRAME ||
 +	      dev->last_src_pixelformat == V4L2_PIX_FMT_AVS2_FRAME ||
-+	      ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS2_FRAME)) ||
++	      ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS2_FRAME ||
++	      dev->last_src_pixelformat == V4L2_PIX_FMT_AVS_FRAME ||
++	      ctx->src_fmt.pixelformat == V4L2_PIX_FMT_AVS_FRAME)) ||
 +	    cedrus_is_mpeg4_part2(ctx->src_fmt.pixelformat))
  		reset_control_reset(dev->rstc);
  	dev->last_src_pixelformat = ctx->src_fmt.pixelformat;
