@@ -3,16 +3,21 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 1 Dec 2026 21:30:00 +0000
 Subject: [PATCH] net: stmmac: dwmac-sun8i: act on unicast pause frames
 
-With RX flow control on, the EMAC only acts on PAUSE frames sent to
-the 802.3x multicast address. Set RX_PAUSE_FRM_MD as well, so PAUSE
-frames sent to the station address also stop the transmitter (H616 UM
-6.5.9).
+The EMAC acts only on PAUSE frames sent to the 802.3x multicast address
+unless RX_PAUSE_FRM_MD is set (H616 UM 6.5.9). Set it with RX flow
+control, so PAUSE frames sent to the station address also stop the
+transmitter.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index c7e28fe..9045a7a 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-@@ -262,6 +262,7 @@
+@@ -261,6 +261,7 @@ static const struct emac_variant emac_variant_h6 = {
  #define EMAC_RX_JUMBO_FRM_EN		BIT(29)
  #define EMAC_RX_DO_CRC BIT(27)
  #define EMAC_RX_FLOW_CTL_EN             BIT(16)
@@ -20,7 +25,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  /* Used in TX_CTL0 */
  #define EMAC_TX_TRANSMITTER_EN  BIT(31)
-@@ -931,9 +932,9 @@
+@@ -934,9 +935,9 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
  
  	v = readl(ioaddr + EMAC_RX_CTL0);
  	if (fc & FLOW_RX)
@@ -33,5 +38,5 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  	/* TX_FLOW_CTL must not be written while a pause frame is sent */
 -- 
-2.43.0
+2.55.0
 
