@@ -157,14 +157,14 @@ index 54dde8419..87dc59046 100644
  	}
  
  	if (new_policy) {
-@@ -2024,6 +2042,10 @@ void cpufreq_resume(void)
- 				cpufreq_driver->name);
- 		} else if (has_target()) {
- 			scoped_guard(cpufreq_policy_write, policy) {
-+				if (cpufreq_check_initial_freq(policy))
-+					pr_err("%s: CPU%u: failed to leave unlisted frequency %u kHz\n",
-+					       __func__, policy->cpu, policy->cur);
-+
- 				ret = cpufreq_start_governor(policy);
- 			}
+@@ -2050,6 +2068,10 @@ static void cpufreq_resume_policy(struct cpufreq_policy *policy, bool start)
+ 	if (cpufreq_driver->target && !cpufreq_driver->get)
+ 		policy->force_target = true;
  
++	if (cpufreq_check_initial_freq(policy))
++		pr_err("%s: CPU%u: failed to leave unlisted frequency %u kHz\n",
++		       __func__, policy->cpu, policy->cur);
++
+ 	if (cpufreq_start_governor(policy))
+ 		pr_err("%s: Failed to start governor for CPU%u's policy\n",
+ 		       __func__, policy->cpu);
