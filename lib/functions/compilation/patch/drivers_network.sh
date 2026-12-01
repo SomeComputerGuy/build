@@ -51,7 +51,7 @@ driver_rtl8189ES() {
 	if linux-version compare "${version}" ge 3.14; then
 
 		# Attach to specific commit (was "branch:master")
-		local rtl8189esver='commit:572a88e411e3441c8317325873539b21da5ebedd' # Commit date: Nov 3rd 2026 (please update when updating commit ref)
+		local rtl8189esver='commit:5870357e6e9ebb0ae895874bd63b5933b4ff1c65' # Commit date: Nov 21st 2026 (please update when updating commit ref)
 
 		display_alert "Adding" "Wireless drivers for Realtek 8189ES chipsets ${rtl8189esver}" "info"
 
@@ -82,8 +82,6 @@ driver_rtl8189ES() {
 
 		# cfg80211 set_monitor_channel gained a net_device arg (6.13 mainline; backported to 6.12.101)
 		process_patch_file "${SRC}/patch/misc/wireless-rtl8189es-set-monitor-channel-6.12.101.patch" "applying"
-		# build rtw_get_wireless_stats only when its user (CONFIG_WIRELESS_EXT handlers) is built
-		process_patch_file "${SRC}/patch/misc/wireless-rtl8189es-guard-wireless-stats-wext.patch" "applying"
 		display_alert "Done adding" "Wireless drivers for Realtek 8189ES chipsets ${rtl8189esver}" "info"
 	else
 		display_alert "Skipping" "Wireless drivers for Realtek 8189ES chipsets" "info"
@@ -97,7 +95,7 @@ driver_rtl8189FS() {
 	if linux-version compare "${version}" ge 3.14; then
 
 		# Attach to specific commit (was "branch:rtl8189fs")
-		local rtl8189fsver='commit:ce7139592e5bdd307c0b848e657376d21e781fae' # Commit date: Nov 3rd 2026 (please update when updating commit ref)
+		local rtl8189fsver='commit:d5422bb0d088dc09420b0d0af7ccb68c12786eda' # Commit date: Nov 21st 2026 (please update when updating commit ref)
 
 		display_alert "Adding" "Wireless drivers for Realtek 8189FS chipsets ${rtl8189fsver}" "info"
 
