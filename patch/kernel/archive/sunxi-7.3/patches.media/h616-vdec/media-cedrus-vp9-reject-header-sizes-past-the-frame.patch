@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 22:00:00 +0000
+Subject: [PATCH] media: cedrus: vp9: reject header sizes past the frame
+
+uncompressed_header_size and compressed_header_size come from userspace
+and are not checked against the frame. When their sum reaches the
+payload, the bit reader starts past the frame data with a zero or
+wrapped length in VE_DEC_VP9_BITS_LEN.
+
+Fail the job when the headers leave no frame data.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+index c0428f6..c5d33e7 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -866,6 +866,10 @@ static int cedrus_vp9_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	if (!dec || !prob)
+ 		return -EINVAL;
+ 
++	if (dec->uncompressed_header_size + dec->compressed_header_size >=
++	    vb2_get_plane_payload(src_buf, 0))
++		return -EINVAL;
++
+ 	/* The previous frame didn't complete (watchdog timeout). */
+ 	if (vp9->pending)
+ 		vp9->last_valid = false;
