@@ -52,11 +52,11 @@ index 36cc2e6..72b1bb9 100644
 @@ -19,6 +21,7 @@
  #include <drm/drm_print.h>
  #include <drm/drm_syncobj.h>
- #include <drm/drm_utils.h>
+ #include <drm/drm_timeout.h>
 +#include <drm/drm_vma_manager.h>
  
  #include "panfrost_device.h"
- #include "panfrost_drv.h"
+ #include "panfrost_gem.h"
 @@ -98,6 +101,14 @@ static int panfrost_ioctl_get_param(struct drm_device *ddev, void *data, struct
  		PANFROST_FEATURE(THREAD_TLS_ALLOC, thread_tls_alloc);
  		PANFROST_FEATURE(SELECTED_COHERENCY, selected_coherency);
