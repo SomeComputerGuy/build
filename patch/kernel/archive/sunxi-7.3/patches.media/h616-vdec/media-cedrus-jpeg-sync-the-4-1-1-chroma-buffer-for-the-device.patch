@@ -3,14 +3,11 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Mon, 30 Nov 2026 22:00:00 +0000
 Subject: [PATCH] media: cedrus: jpeg: sync the 4:1:1 chroma buffer for the device
 
-The 4:1:1 chroma bounce buffer comes from dma_alloc_noncoherent(), which
-maps it with DMA_ATTR_SKIP_CPU_SYNC and clears it afterwards, so the
-zeroes can stay in the CPU cache as dirty lines. A line written back
-after the decoder has stored its output replaces 64 bytes of chroma
-with zeroes: the colours of a picture differ from run to run.
+dma_alloc_noncoherent() zeroes the 4:1:1 chroma bounce buffer through
+the CPU cache and does not clean it. A line written back after the
+decoder has stored its output replaces 64 bytes of chroma with zeroes.
 
-Call dma_sync_single_for_device() before each job, as the DMA API asks
-for memory from dma_alloc_pages().
+Sync the buffer for the device before each job, as the DMA API asks.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
