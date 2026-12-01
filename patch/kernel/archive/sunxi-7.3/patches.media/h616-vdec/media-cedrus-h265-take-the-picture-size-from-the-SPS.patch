@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 1 Dec 2026 08:30:00 +0000
+Subject: [PATCH] media: cedrus: h265: take the picture size from the SPS
+
+The decoded picture size register is programmed from the OUTPUT format.
+When that format is taller than the stream, the engine waits for CTB
+rows the bitstream never brings, reads past its buffers and times out.
+
+Program the size from the SPS, as the vendor decoder does, and fail the
+job when the SPS does not fit the buffers.
+
+Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -458,6 +458,10 @@
+ 	if (!sps->pic_width_in_luma_samples || !sps->pic_height_in_luma_samples)
+ 		return -EINVAL;
+ 
++	if (sps->pic_width_in_luma_samples > ALIGN(ctx->src_fmt.width, 16) ||
++	    sps->pic_height_in_luma_samples > ALIGN(ctx->src_fmt.height, 16))
++		return -EINVAL;
++
+ 	log2_max_luma_coding_block_size =
+ 		sps->log2_min_luma_coding_block_size_minus3 + 3 +
+ 		sps->log2_diff_max_min_luma_coding_block_size;
+@@ -754,8 +758,8 @@
+ 
+ 	/* Decoded picture size. */
+ 
+-	reg = VE_DEC_H265_DEC_PIC_SIZE_WIDTH(ctx->src_fmt.width) |
+-	      VE_DEC_H265_DEC_PIC_SIZE_HEIGHT(ctx->src_fmt.height);
++	reg = VE_DEC_H265_DEC_PIC_SIZE_WIDTH(sps->pic_width_in_luma_samples) |
++	      VE_DEC_H265_DEC_PIC_SIZE_HEIGHT(sps->pic_height_in_luma_samples);
+ 
+ 	cedrus_write(dev, VE_DEC_H265_DEC_PIC_SIZE, reg);
+ 
