@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 1 Dec 2026 21:30:00 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: act on unicast pause frames
+
+With RX flow control on, the EMAC only acts on PAUSE frames sent to
+the 802.3x multicast address. Set RX_PAUSE_FRM_MD as well, so PAUSE
+frames sent to the station address also stop the transmitter (H616 UM
+6.5.9).
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -262,6 +262,7 @@
+ #define EMAC_RX_JUMBO_FRM_EN		BIT(29)
+ #define EMAC_RX_DO_CRC BIT(27)
+ #define EMAC_RX_FLOW_CTL_EN             BIT(16)
++#define EMAC_RX_PAUSE_FRM_MD		BIT(17)
+ 
+ /* Used in TX_CTL0 */
+ #define EMAC_TX_TRANSMITTER_EN  BIT(31)
+@@ -931,9 +932,9 @@
+ 
+ 	v = readl(ioaddr + EMAC_RX_CTL0);
+ 	if (fc & FLOW_RX)
+-		v |= EMAC_RX_FLOW_CTL_EN;
++		v |= EMAC_RX_FLOW_CTL_EN | EMAC_RX_PAUSE_FRM_MD;
+ 	else
+-		v &= ~EMAC_RX_FLOW_CTL_EN;
++		v &= ~(EMAC_RX_FLOW_CTL_EN | EMAC_RX_PAUSE_FRM_MD);
+ 	writel(v, ioaddr + EMAC_RX_CTL0);
+ 
+ 	/* TX_FLOW_CTL must not be written while a pause frame is sent */
+-- 
+2.43.0
+
