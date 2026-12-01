@@ -15,7 +15,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/Documentation/devicetree/bindings/display/allwinner,sun50i-h616-de33-planes.yaml b/Documentation/devicetree/bindings/display/allwinner,sun50i-h616-de33-planes.yaml
-index 0a07cb8a5..d7838a9c0 100644
+index 0a07cb8..d7838a9 100644
 --- a/Documentation/devicetree/bindings/display/allwinner,sun50i-h616-de33-planes.yaml
 +++ b/Documentation/devicetree/bindings/display/allwinner,sun50i-h616-de33-planes.yaml
 @@ -22,6 +22,9 @@ properties:
