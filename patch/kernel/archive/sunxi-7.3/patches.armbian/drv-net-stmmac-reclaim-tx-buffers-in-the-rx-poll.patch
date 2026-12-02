@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 02 Dec 2026 20:41:57 +0000
+Subject: [PATCH] net: stmmac: reclaim TX buffers in the RX poll with a shared
+ IRQ
+
+With one IRQ for RX and TX, free completed TX descriptors at the start of
+the RX NAPI poll, as e1000_clean() calls e1000_clean_tx_irq() before
+clean_rx. The TX-done interrupt and the TX coalesce timer stay as the
+fallback for frames still in flight.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -6466,6 +6466,13 @@
+ 	u64_stats_inc(&rxq_stats->napi.poll);
+ 	u64_stats_update_end(&rxq_stats->napi_syncp);
+ 
++	if (!(priv->plat->flags & STMMAC_FLAG_MULTI_MSI_EN) &&
++	    chan < priv->plat->tx_queues_to_use) {
++		bool pending_packets = false;
++
++		stmmac_tx_clean(priv, budget, chan, &pending_packets);
++	}
++
+ 	work_done = stmmac_rx(priv, budget, chan);
+ 	if (work_done < budget && napi_complete_done(napi, work_done)) {
+ 		unsigned long flags;
