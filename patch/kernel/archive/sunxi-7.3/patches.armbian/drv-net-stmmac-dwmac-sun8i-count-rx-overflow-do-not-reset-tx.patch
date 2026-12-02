@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 02 Dec 2026 22:30:49 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: count RX overflow and timeouts, keep the TX ring
+
+dwmac_lib.c and the vendor sunxi-gmac driver only count RX overflow,
+RX timeout and TX timeout; sun8i returns tx_hard_error for them, which
+resets the whole TX ring. Count them instead, and add RX overflows to
+rx_over_errors as dwmac100 does.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -571,7 +571,7 @@
+ 		x->tx_process_stopped_irq++;
+ 
+ 	if (v & EMAC_TX_TIMEOUT_INT)
+-		ret |= tx_hard_error;
++		x->tx_jabber_irq++;
+ 
+ 	/* An underflow aborts one frame (its descriptor reports it) and
+ 	 * suspends the TX DMA: resume it rather than reset the TX ring.
+@@ -623,11 +623,11 @@
+ 		x->rx_process_stopped_irq++;
+ 
+ 	if (v & EMAC_RX_TIMEOUT_INT)
+-		ret |= tx_hard_error;
++		x->rx_watchdog_irq++;
+ 
+ 	if (v & EMAC_RX_OVERFLOW_INT) {
+-		ret |= tx_hard_error;
+ 		x->rx_overflow_irq++;
++		x->rx_overflow_cntr++;
+ 	}
+ 
+ 	if (v & EMAC_RX_EARLY_INT)
