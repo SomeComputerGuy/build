@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 2 Dec 2026 06:35:56 +0000
+Subject: [PATCH] net: stmmac: allocate the ring bookkeeping arrays with
+ kvzalloc
+
+The RX buf_pool and the TX tx_skbuff_dma and tx_skbuff arrays are only
+touched by the CPU but were allocated physically contiguous. A ring of
+4096 descriptors (MTU 16356 with normal descriptors) needs order-6 and
+order-5 blocks, and an MTU change under memory pressure failed:
+
+  ip: page allocation failure: order:6, mode:0x40dc0(GFP_KERNEL|__GFP_ZERO|__GFP_COMP)
+  __alloc_dma_rx_desc_resources+0x100/0x2a0
+  stmmac_setup_dma_desc: DMA descriptors allocation failed
+
+Use kvzalloc_objs() and kvfree() for them.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ .../net/ethernet/stmicro/stmmac/stmmac_main.c | 21 ++++++++++---------
+ 1 file changed, 11 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+index 88e3c85..71392c6 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -2440,7 +2440,7 @@ static void __free_dma_rx_desc_resources(struct stmmac_priv *priv,
+ 	if (xdp_rxq_info_is_reg(&rx_q->xdp_rxq))
+ 		xdp_rxq_info_unreg(&rx_q->xdp_rxq);
+ 
+-	kfree(rx_q->buf_pool);
++	kvfree(rx_q->buf_pool);
+ 	rx_q->buf_pool = NULL;
+ 
+ 	if (rx_q->page_pool) {
+@@ -2493,10 +2493,10 @@ static void __free_dma_tx_desc_resources(struct stmmac_priv *priv,
+ 	tx_q->dma_tx = NULL;
+ 	tx_q->dma_tx_phy = 0;
+ 
+-	kfree(tx_q->tx_skbuff_dma);
++	kvfree(tx_q->tx_skbuff_dma);
+ 	tx_q->tx_skbuff_dma = NULL;
+ 
+-	kfree(tx_q->tx_skbuff);
++	kvfree(tx_q->tx_skbuff);
+ 	tx_q->tx_skbuff = NULL;
+ }
+ 
+@@ -2559,7 +2559,7 @@ static int __alloc_dma_rx_desc_resources(struct stmmac_priv *priv,
+ 		return ret;
+ 	}
+ 
+-	rx_q->buf_pool = kzalloc_objs(*rx_q->buf_pool, dma_conf->dma_rx_size);
++	rx_q->buf_pool = kvzalloc_objs(*rx_q->buf_pool, dma_conf->dma_rx_size);
+ 	if (!rx_q->buf_pool) {
+ 		ret = -ENOMEM;
+ 		goto err_destroy_pool;
+@@ -2598,7 +2598,7 @@ static int __alloc_dma_rx_desc_resources(struct stmmac_priv *priv,
+ 	rx_q->dma_erx = NULL;
+ 	rx_q->dma_rx = NULL;
+ err_free_buf_pool:
+-	kfree(rx_q->buf_pool);
++	kvfree(rx_q->buf_pool);
+ 	rx_q->buf_pool = NULL;
+ err_destroy_pool:
+ 	page_pool_destroy(rx_q->page_pool);
+@@ -2649,12 +2649,13 @@ static int __alloc_dma_tx_desc_resources(struct stmmac_priv *priv,
+ 	tx_q->queue_index = queue;
+ 	tx_q->priv_data = priv;
+ 
+-	tx_q->tx_skbuff_dma = kzalloc_objs(*tx_q->tx_skbuff_dma,
+-					   dma_conf->dma_tx_size);
++	tx_q->tx_skbuff_dma = kvzalloc_objs(*tx_q->tx_skbuff_dma,
++					    dma_conf->dma_tx_size);
+ 	if (!tx_q->tx_skbuff_dma)
+ 		return -ENOMEM;
+ 
+-	tx_q->tx_skbuff = kzalloc_objs(struct sk_buff *, dma_conf->dma_tx_size);
++	tx_q->tx_skbuff = kvzalloc_objs(struct sk_buff *,
++					dma_conf->dma_tx_size);
+ 	if (!tx_q->tx_skbuff)
+ 		goto err_free_skbuff_dma;
+ 
+@@ -2675,10 +2676,10 @@ static int __alloc_dma_tx_desc_resources(struct stmmac_priv *priv,
+ 	return 0;
+ 
+ err_free_skbuff:
+-	kfree(tx_q->tx_skbuff);
++	kvfree(tx_q->tx_skbuff);
+ 	tx_q->tx_skbuff = NULL;
+ err_free_skbuff_dma:
+-	kfree(tx_q->tx_skbuff_dma);
++	kvfree(tx_q->tx_skbuff_dma);
+ 	tx_q->tx_skbuff_dma = NULL;
+ 	return -ENOMEM;
+ }
