@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 03 Dec 2026 11:16:18 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: re-send PAUSE frames before they expire
+
+A PAUSE holds the link partner for at most 63 quanta (~32 us at 1 Gbit/s),
+but with TX_PAUSE_FRM_SLOT 0 the MAC re-sends it only every ~908 us while
+the RX FIFO stays above the threshold; slot 1 re-sends every ~384 us.
+H616, MTU 1500, TCP down + UDP up at 600 Mbit/s: 23818 -> 0 lost frames.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -284,6 +284,7 @@
+ #define EMAC_TX_FLOW_CTL_EN             BIT(0)
+ #define EMAC_TX_FLOW_CTL_ZQP_FRM_EN	BIT(1)
+ #define EMAC_TX_FLOW_CTL_PAUSE_TIME	GENMASK(19, 4)
++#define EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT	GENMASK(21, 20)
+ #define EMAC_TX_FLOW_CTL_STA		BIT(31)
+ 
+ /* Used in EMAC_INT_STA */
+@@ -945,10 +946,12 @@
+ 	readl_poll_timeout(ioaddr + EMAC_TX_FLOW_CTL, v,
+ 			   !(v & EMAC_TX_FLOW_CTL_STA), 10, 10000);
+ 	v &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
+-	       EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME);
++	       EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME |
++	       EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT);
+ 	if (fc & FLOW_TX)
+ 		v |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
+-		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
++		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time) |
++		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT, 1);
+ 	writel(v, ioaddr + EMAC_TX_FLOW_CTL);
+ }
+ 
