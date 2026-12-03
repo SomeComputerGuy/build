@@ -28,11 +28,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	struct stmmac_priv *priv = netdev_priv(ndev);
 @@ -4914,7 +4920,7 @@
  	struct stmmac_txq_stats *txq_stats;
+ 	u32 tx_coal, pay_len, mss, queue;
  	int i, first_tx, nfrags, ndesc;
  	struct stmmac_tx_queue *tx_q;
 -	bool set_ic, is_last_segment;
 +	bool set_ic, is_last_segment, kick;
- 	u32 pay_len, mss, queue;
  	dma_addr_t des;
  	u8 hdr;
 @@ -4945,6 +4951,7 @@
