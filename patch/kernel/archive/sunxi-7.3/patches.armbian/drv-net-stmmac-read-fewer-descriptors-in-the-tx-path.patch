@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 03 Dec 2026 05:21:18 +0000
+Subject: [PATCH] net: stmmac: read fewer descriptors in the TX path
+
+The descriptor rings are uncached on non-coherent SoCs, so each read is a
+DRAM access; bcmgenet's __bcmgenet_tx_reclaim() reads no descriptor. Read
+the status of the last descriptor of a frame only, as the DMA closes them
+in order, and set OWN and release chain-mode normal descriptors unread.
+
+Here the TEST ONLY hooks capture the descriptors of error frames only.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/descs_com.h b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+--- a/drivers/net/ethernet/stmicro/stmmac/descs_com.h
++++ b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+@@ -121,9 +121,4 @@ static inline void ndesc_tx_set_on_chain(struct dma_desc *p)
+ {
+ 	p->des1 |= cpu_to_le32(TDES1_SECOND_ADDRESS_CHAINED);
+ }
+-
+-static inline void norm_set_tx_desc_len_on_chain(struct dma_desc *p, int len)
+-{
+-	p->des1 |= cpu_to_le32(len & TDES1_BUFFER1_SIZE_MASK);
+-}
+ #endif /* __DESC_COM_H__ */
+diff --git a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
+--- a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
++++ b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
+@@ -145,23 +145,27 @@ static void ndesc_set_tx_owner(struct dma_desc *p)
+ {
+ 	/* The other descriptors of the frame must be visible first */
+ 	dma_wmb();
+-	p->des0 |= cpu_to_le32(TDES0_OWN);
++	p->des0 = cpu_to_le32(TDES0_OWN);
+ }
+ 
+ static void ndesc_set_rx_owner(struct dma_desc *p, int disable_rx_ic)
+ {
+-	p->des0 |= cpu_to_le32(RDES0_OWN);
++	p->des0 = cpu_to_le32(RDES0_OWN);
+ }
+ 
+ static void ndesc_release_tx_desc(struct dma_desc *p, u8 descriptor_mode)
+ {
+-	int ter = (le32_to_cpu(p->des1) & TDES1_END_RING) >> 25;
++	int ter;
++
++	if (descriptor_mode == STMMAC_CHAIN_MODE) {
++		p->des0 = 0;
++		p->des1 = cpu_to_le32(TDES1_SECOND_ADDRESS_CHAINED);
++		return;
++	}
+ 
++	ter = (le32_to_cpu(p->des1) & TDES1_END_RING) >> 25;
+ 	memset(p, 0, offsetof(struct dma_desc, des2));
+-	if (descriptor_mode == STMMAC_CHAIN_MODE)
+-		ndesc_tx_set_on_chain(p);
+-	else
+-		ndesc_end_tx_desc_on_ring(p, ter);
++	ndesc_end_tx_desc_on_ring(p, ter);
+ }
+ 
+ static void ndesc_prepare_tx_desc(struct dma_desc *p, int is_fs, int len,
+@@ -182,15 +186,16 @@ static void ndesc_prepare_tx_desc(struct dma_desc *p, int is_fs, int len,
+ 	if (ls)
+ 		tdes1 |= TDES1_LAST_SEGMENT;
+ 
++	if (descriptor_mode == STMMAC_CHAIN_MODE)
++		tdes1 |= len & TDES1_BUFFER1_SIZE_MASK;
++
+ 	p->des1 = cpu_to_le32(tdes1);
+ 
+-	if (descriptor_mode == STMMAC_CHAIN_MODE)
+-		norm_set_tx_desc_len_on_chain(p, len);
+-	else
++	if (descriptor_mode != STMMAC_CHAIN_MODE)
+ 		norm_set_tx_desc_len_on_ring(p, len);
+ 
+ 	if (tx_own)
+-		p->des0 |= cpu_to_le32(TDES0_OWN);
++		p->des0 = cpu_to_le32(TDES0_OWN);
+ }
+ 
+ static void ndesc_set_tx_ic(struct dma_desc *p)
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -255,13 +255,14 @@ static void stmmac_test_seg(struct stmmac_tx_queue *tx_q, unsigned int entry,
+ static void stmmac_test_frame(unsigned int entry, struct dma_desc *p,
+ 			      int status, struct sk_buff *skb, bool retried)
+ {
+-	u32 d0 = le32_to_cpu(p->des0);
+ 	char b[TEST_SEGS * 40], *s = b;
+ 	unsigned int i;
++	u32 d0;
+ 
+ 	test_tx_frames++;
+ 	if (!(status & tx_err))
+ 		return;
++	d0 = le32_to_cpu(p->des0);
+ 	test_tx_err_frames++;
+ 	if (d0 & BIT(14))
+ 		test_tx_len_err++;
+@@ -3159,10 +3160,12 @@ static int stmmac_tx_clean(struct stmmac_priv *priv, int budget, u32 queue,
+ 	struct stmmac_tx_queue *tx_q = &priv->dma_conf.tx_queue[queue];
+ 	struct stmmac_txq_stats *txq_stats = &priv->xstats.txq_stats[queue];
+ 	unsigned int bytes_compl = 0, pkts_compl = 0;
+-	unsigned int entry, xmits = 0, count = 0;
++	unsigned int entry, last = 0, xmits = 0, count = 0;
+ 	u32 tx_packets = 0, tx_errors = 0;
+ 	struct sk_buff_head uf_list;
+ 	struct sk_buff *uf_skb;
++	bool in_frame = false;
++	int frame_status = 0;
+ 
+ 	__netif_tx_lock_bh(netdev_get_tx_queue(priv->dev, queue));
+ 
+@@ -3190,20 +3193,46 @@ static int stmmac_tx_clean(struct stmmac_priv *priv, int budget, u32 queue,
+ 			skb = NULL;
+ 		}
+ 
+-		p = stmmac_get_tx_desc(priv, tx_q, entry);
+-		status = stmmac_tx_status(priv,	&priv->xstats, p, priv->ioaddr);
+-		/* Check if the descriptor is owned by the DMA */
+-		if (unlikely(status & tx_dma_own))
+-			break;
++		/* The DMA closes the descriptors of a frame in order: read
++		 * the status of the last one only.
++		 */
++		if (!in_frame) {
++			last = entry;
++			while (!tx_q->tx_skbuff_dma[last].last_segment) {
++				last = STMMAC_NEXT_ENTRY(last,
++							 priv->dma_conf.dma_tx_size);
++				if (last == tx_q->cur_tx) {
++					last = entry;
++					break;
++				}
++			}
+ 
+-		count++;
++			p = stmmac_get_tx_desc(priv, tx_q, last);
++			frame_status = stmmac_tx_status(priv, &priv->xstats, p,
++							priv->ioaddr);
++			/* Check if the descriptor is owned by the DMA */
++			if (unlikely(frame_status & tx_dma_own))
++				break;
+ 
+-		/* Make sure descriptor fields are read after reading
+-		 * the own bit.
+-		 */
+-		dma_rmb();
++			/* Make sure descriptor fields are read after reading
++			 * the own bit.
++			 */
++			dma_rmb();
++			in_frame = true;
++		}
++
++		if (entry == last) {
++			status = frame_status;
++			in_frame = false;
++		} else {
++			status = tx_not_ls;
++		}
++
++		p = stmmac_get_tx_desc(priv, tx_q, entry);
++		count++;
+ 
+-		stmmac_test_seg(tx_q, entry, p);
++		if (unlikely(frame_status & tx_err))
++			stmmac_test_seg(tx_q, entry, p);
+ 
+ 		/* Just consider the last segment and ...*/
+ 		if (likely(!(status & tx_not_ls))) {
