@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:00:00 +0000
+Subject: wireless: uwe5622: send the WoWLAN triggers to the firmware
+
+The wiphy advertises the any, disconnect and magic-packet triggers, but
+the code that sends them is under WOW_SUPPORT, which no Makefile sets
+(the Allwinner one has it commented out). Without it the command is not
+even in the API table, so "iw wowlan enable" changes nothing in the chip.
+
+Build it whenever CONFIG_PM is set, and send the triggers from the
+cfg80211 suspend callback instead of set_wakeup, which is only called
+when WoWLAN goes from off to on and misses a later change of triggers.
+Go back to "any" on resume, as the old code did on disable.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ unisocwifi/api_version.c |  2 --
+ unisocwifi/cfg80211.c    | 58 +++++++++++++++++++++++++---------------
+ 2 files changed, 36 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/api_version.c b/drivers/net/wireless/uwe5622/unisocwifi/api_version.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/api_version.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/api_version.c
+@@ -287,12 +287,10 @@ struct api_version_t g_api_array[] = {
+ 		.cmd_id = WIFI_CMD_VOWIFI_DATA_PROTECT,
+ 		.drv_version = 1,
+ 	},
+-#ifdef WOW_SUPPORT
+ 	[83] = {    /*ID:83*/
+ 		.cmd_id = WIFI_CMD_SET_WOWLAN,
+ 		.drv_version = 1,
+ 	},
+-#endif
+ 	[84]{
+ 		/*ID:84*/
+ 		.cmd_id = WIFI_CMD_PACKET_OFFLOAD,
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c b/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
+@@ -3812,33 +3812,46 @@ out:
+ }
+ #endif /* ACS_SUPPORT */
+ 
+-#ifdef WOW_SUPPORT
+-static void sprdwl_set_wakeup(struct wiphy *wiphy, bool enabled)
++#ifdef CONFIG_PM
++/*
++ * cfg80211 keeps the connection over the suspend only when this returns 0.
++ * 1 makes it disconnect first, as it does when no trigger is set.
++ */
++static int sprdwl_cfg80211_suspend(struct wiphy *wiphy,
++				   struct cfg80211_wowlan *wow)
+ {
+-	struct cfg80211_wowlan *cfg = wiphy->wowlan_config;
+ 	struct sprdwl_priv *priv = wiphy_priv(wiphy);
++	int ret = 0;
+ 
+-	if (!enabled) {
+-		wl_debug("%s: disabled\n", __func__);
+-		sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_ANY, NULL, 0);
+-		return;
+-	}
++	if (!wow)
++		return 0;
+ 
+-	if (cfg->any) {
+-		wl_debug("%s: any\n", __func__);
+-		sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_ANY, NULL, 0);
+-		return;
++	if (wow->any) {
++		ret = sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_ANY, NULL, 0);
++	} else {
++		if (wow->magic_pkt)
++			ret = sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_MAGIC_PKT,
++						NULL, 0);
++		if (!ret && wow->disconnect)
++			ret = sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_DISCONNECT,
++						NULL, 0);
+ 	}
+-
+-	if (cfg->magic_pkt) {
+-		wl_debug("%s: magic packet\n", __func__);
+-		sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_MAGIC_PKT, NULL, 0);
++	if (ret) {
++		wl_err("%s: the firmware refused the triggers (%d)\n",
++		       __func__, ret);
++		return 1;
+ 	}
+ 
+-	if (cfg->disconnect) {
+-		wl_debug("%s: disconnect\n", __func__);
+-		sprdwl_set_wowlan(priv, SPRDWL_WOWLAN_DISCONNECT, NULL, 0);
+-	}
++	return 0;
++}
++
++static int sprdwl_cfg80211_resume(struct wiphy *wiphy)
++{
++	if (wiphy->wowlan_config && !wiphy->wowlan_config->any)
++		sprdwl_set_wowlan(wiphy_priv(wiphy), SPRDWL_WOWLAN_ANY,
++				  NULL, 0);
++
++	return 0;
+ }
+ #endif
+ 
+@@ -3908,8 +3921,9 @@ static struct cfg80211_ops sprdwl_cfg80211_ops = {
+ 	.start_radar_detection = sprdwl_cfg80211_start_radar_detection,
+ 	.channel_switch = sprdwl_cfg80211_channel_switch,
+ #endif
+-#ifdef WOW_SUPPORT
+-	.set_wakeup = sprdwl_set_wakeup,
++#ifdef CONFIG_PM
++	.suspend = sprdwl_cfg80211_suspend,
++	.resume = sprdwl_cfg80211_resume,
+ #endif
+ };
+ 
+-- 
+Armbian
+
