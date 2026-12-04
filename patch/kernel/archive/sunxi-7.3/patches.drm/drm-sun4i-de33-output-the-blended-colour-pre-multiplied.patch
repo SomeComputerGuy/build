@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 09:40:00 +0000
+Subject: [PATCH] drm/sun4i: de33: Output the blended colour pre-multiplied
+
+The blender outputs non-pre-multiplied colour by default (BLD_OUT_COLOR
+PREMUL_EN = 0). Nothing lies below the bottom pipe, so translucent
+layers there came out at their full level: with XRGB8888 layers of one
+channel on the bottom pipe, the layer at plane alpha 0x40 showed 0xff
+for a 0xff component where 0x40 is expected.
+
+Output pre-multiplied colour. Over the black background that is the
+picture; where the result is opaque nothing changes.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 3 +++
+ drivers/gpu/drm/sun4i/sun8i_mixer.h | 1 +
+ 2 files changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index baa31f2..3c37c1a 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -1163,6 +1163,9 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 	else
+ 		val = 0;
+ 
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
++		val |= SUN8I_MIXER_BLEND_OUTCTL_PREMULTI;
++
+ 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_OUTCTL(bld_base), val);
+ 
+ 	DRM_DEBUG_DRIVER("Switching display mixer interlaced mode %s\n",
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index b379d45..e67dc9a 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -113,6 +113,7 @@ struct sun50i_wb;
+ #define SUN8I_MIXER_BLEND_ROUTE_PIPE_MSK(n)	(0xf << ((n) << 2))
+ #define SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(n)	((n) << 2)
+ 
++#define SUN8I_MIXER_BLEND_OUTCTL_PREMULTI	BIT(0)
+ #define SUN8I_MIXER_BLEND_OUTCTL_INTERLACED	BIT(1)
+ #define SUN50I_MIXER_BLEND_OUTCTL_FMT_SPACE_MASK	GENMASK(9, 8)
+ #define SUN50I_MIXER_BLEND_OUTCTL_FMT_SPACE_YUV	BIT(8)
