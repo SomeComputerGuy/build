@@ -7,7 +7,7 @@ The H616 controller has a bit-aligned transfer mode (user manual v1.0,
 9.3.3.6 and 9.3.6.12-9.3.6.15): frames of 1 to 32 bits through the TBR
 and RBR registers, on MOSI/MISO or on one bidirectional data line. Use
 it for SPI_3WIRE devices and for words other than 8 bits. Such a
-transfer is half duplex, SPI mode 0, interrupt driven without FIFO or
+transfer is half duplex, SPI mode 0, polled, without FIFO, interrupt or
 DMA. 8-bit 4-wire transfers are unchanged.
 
 Assisted-by: LLM
@@ -61,13 +61,13 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +#define SUN6I_BATC_SS_LEVEL			BIT(7)
 +#define SUN6I_BATC_TX_LEN_MASK			GENMASK(13, 8)
 +#define SUN6I_BATC_RX_LEN_MASK			GENMASK(21, 16)
-+#define SUN6I_BATC_TBC_INT_EN			BIT(24)
 +#define SUN6I_BATC_TBC				BIT(25)
 +#define SUN6I_BATC_MSMS				BIT(30)
 +#define SUN6I_BATC_TCE				BIT(31)
 +
 +#define SUN6I_BA_CCR_REG		0x44
 +#define SUN6I_BA_CCR_MAX_DIV			256
++#define SUN6I_BIT_TIMEOUT_US			100000
 +
 +#define SUN6I_TBR_REG			0x48
 +#define SUN6I_RBR_REG			0x4c
@@ -84,18 +84,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	u32			mode_bits;
  };
  
-@@ -123,6 +149,10 @@
- 	unsigned int		rx_left;
- 	bool			target_aborted;
- 	bool			target_error;
-+
-+	/* Bit-aligned transfer in progress, its BATC value */
-+	bool			bit_xfer;
-+	u32			batc;
- };
- 
- static inline u32 sun6i_spi_read(struct sun6i_spi *sspi, u32 reg)
-@@ -238,6 +268,21 @@
+@@ -238,6 +264,21 @@
  		reg &= ~SUN6I_TFR_CTL_CS_LEVEL;
  
  	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
@@ -117,7 +106,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static size_t sun6i_spi_max_transfer_size(struct spi_device *spi)
-@@ -443,6 +488,182 @@
+@@ -443,6 +484,190 @@
  	return 0;
  }
  
@@ -139,40 +128,52 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	return word;
 +}
 +
-+static irqreturn_t sun6i_spi_bit_handler(struct sun6i_spi *sspi)
-+{
-+	if (!(sun6i_spi_read(sspi, SUN6I_BATC_REG) & SUN6I_BATC_TBC))
-+		return IRQ_NONE;
-+
-+	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TBC);
-+	complete(&sspi->done);
-+
-+	return IRQ_HANDLED;
-+}
-+
-+/* Send or receive one frame; it is over when TCE has cleared itself */
-+static int sun6i_spi_bit_frame(struct sun6i_spi *sspi, unsigned int timeout_ms)
++/*
++ * TCE and TBC follow the bit clock, which can be a few kHz: a write to
++ * either does not read back at once. A frame is over when TBC is set;
++ * the next one can start when TBC and TCE read as clear again.
++ */
++static int sun6i_spi_bit_idle(struct sun6i_spi *sspi, u32 batc,
++			      unsigned int bit_us)
 +{
 +	u32 reg;
 +
-+	reinit_completion(&sspi->done);
-+	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TCE);
-+
-+	if (!wait_for_completion_timeout(&sspi->done,
-+					 msecs_to_jiffies(timeout_ms)))
-+		return -ETIMEDOUT;
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, batc | SUN6I_BATC_TBC);
 +
 +	return readl_poll_timeout(sspi->base_addr + SUN6I_BATC_REG, reg,
-+				  !(reg & SUN6I_BATC_TCE), 10,
-+				  timeout_ms * USEC_PER_MSEC);
++				  !(reg & (SUN6I_BATC_TCE | SUN6I_BATC_TBC)),
++				  bit_us,
++				  SUN6I_BIT_TIMEOUT_US + 8 * bit_us);
++}
++
++/* Send or receive one frame */
++static int sun6i_spi_bit_frame(struct sun6i_spi *sspi, u32 batc,
++			       unsigned int bits, unsigned int bit_us)
++{
++	u32 reg;
++	int ret;
++
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, batc | SUN6I_BATC_TCE);
++
++	fsleep(bits * bit_us);
++	ret = readl_poll_timeout(sspi->base_addr + SUN6I_BATC_REG, reg,
++				 reg & SUN6I_BATC_TBC, bit_us,
++				 SUN6I_BIT_TIMEOUT_US + bits * bit_us);
++	if (ret)
++		return ret;
++
++	/* TBC comes with the last clock edge, the last bit is sampled later */
++	fsleep(bit_us);
++
++	return sun6i_spi_bit_idle(sspi, batc, bit_us);
 +}
 +
 +/*
 + * Bit-aligned transfers (H616 user manual 9.3.3.6, 9.3.6.12-9.3.6.15):
 + * frames of 1 to 32 bits go through TBR/RBR one at a time, without the
-+ * FIFOs or DMA, on MOSI/MISO or on the single data line of a 3-wire
-+ * device. A frame is sent or received, not both, and the clock is SPI
-+ * mode 0 from a divider of its own.
++ * FIFOs, DMA or an interrupt, on MOSI/MISO or on the single data line
++ * of a 3-wire device. A frame is sent or received, not both, and the
++ * clock is SPI mode 0 from a divider of its own.
 + */
 +static int sun6i_spi_bit_transfer_one(struct spi_controller *host,
 +				      struct spi_device *spi,
@@ -181,11 +182,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	struct sun6i_spi *sspi = spi_controller_get_devdata(host);
 +	unsigned int bits = tfr->bits_per_word;
 +	unsigned int bytes = spi_bpw_to_bytes(bits);
-+	unsigned int div, tx_time, done;
++	unsigned int div, bit_us, done;
 +	unsigned long mclk_rate, new_rate = 0;
 +	bool cs_level;
 +	int ret = 0;
-+	u32 reg, word;
++	u32 reg, batc, word;
 +
 +	if ((tfr->tx_buf && tfr->rx_buf) ||
 +	    (spi->mode & (SPI_CPOL | SPI_CPHA)) ||
@@ -235,7 +236,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		reg |= SUN6I_BATC_SS_LEVEL;
 +	reg |= FIELD_PREP(SUN6I_BATC_WMS_MASK, spi->mode & SPI_3WIRE ?
 +			  SUN6I_BATC_WMS_3WIRE : SUN6I_BATC_WMS_STD);
-+	reg |= SUN6I_BATC_TBC_INT_EN;
 +	if (tfr->rx_buf)
 +		reg |= FIELD_PREP(SUN6I_BATC_RX_LEN_MASK, bits);
 +	else
@@ -243,14 +243,15 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	/* Sample on the standard edge up to 24 MHz, as in byte mode */
 +	if (tfr->effective_speed_hz <= 24000000)
 +		reg |= SUN6I_BATC_MSMS;
-+	sspi->batc = reg;
-+	sspi->bit_xfer = true;
++	batc = reg;
 +
-+	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, batc);
 +	sun6i_spi_write(sspi, SUN6I_BA_CCR_REG, div - 1);
 +
-+	tx_time = spi_controller_xfer_timeout(host, tfr);
-+	for (done = 0; done < tfr->len; done += bytes) {
++	bit_us = DIV_ROUND_UP(USEC_PER_SEC, tfr->effective_speed_hz);
++	ret = sun6i_spi_bit_idle(sspi, batc, bit_us);
++
++	for (done = 0; !ret && done < tfr->len; done += bytes) {
 +		if (!tfr->rx_buf) {
 +			const void *tx = tfr->tx_buf + done;
 +
@@ -266,7 +267,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +					sun6i_spi_bit_order(spi, bits, word));
 +		}
 +
-+		ret = sun6i_spi_bit_frame(sspi, tx_time);
++		ret = sun6i_spi_bit_frame(sspi, batc, bits, bit_us);
 +		if (ret)
 +			break;
 +
@@ -284,10 +285,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		}
 +	}
 +
-+	reg = sspi->batc & ~SUN6I_BATC_TBC_INT_EN;
-+	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
-+	sspi->bit_xfer = false;
-+
 +	if (ret == -ETIMEDOUT)
 +		dev_warn(&host->dev,
 +			 "%s: timeout transferring %u bytes of %u-bit words@%iHz",
@@ -300,7 +297,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int sun6i_spi_transfer_one(struct spi_controller *host,
  				  struct spi_device *spi,
  				  struct spi_transfer *tfr)
-@@ -463,6 +684,18 @@
+@@ -463,6 +688,18 @@
  	if (tfr->len > SUN6I_MAX_XFER_SIZE)
  		return -EINVAL;
  
@@ -319,17 +316,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	reinit_completion(&sspi->done);
  	reinit_completion(&sspi->dma_rx_done);
  	sspi->tx_buf = tfr->tx_buf;
-@@ -761,6 +994,9 @@
- 	if (spi_controller_is_target(sspi->host))
- 		return sun6i_spi_target_handler(sspi, status);
- 
-+	if (sspi->bit_xfer)
-+		return sun6i_spi_bit_handler(sspi);
-+
- 	/* Transfer complete */
- 	if (status & SUN6I_INT_CTL_TC) {
- 		sun6i_spi_write(sspi, SUN6I_INT_STA_REG, SUN6I_INT_CTL_TC);
-@@ -855,7 +1091,8 @@
+@@ -855,7 +1092,8 @@
  	 * the fifo length we can just fill the fifo and wait for a single
  	 * irq, so don't bother setting up dma
  	 */
@@ -339,7 +326,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int sun6i_spi_probe(struct platform_device *pdev)
-@@ -910,7 +1147,10 @@
+@@ -910,7 +1148,10 @@
  		host->target_abort = sun6i_spi_target_abort;
  	else
  		host->mode_bits |= sspi->cfg->mode_bits;
@@ -351,7 +338,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	host->auto_runtime_pm = true;
  	host->max_transfer_size = sun6i_spi_max_transfer_size;
  
-@@ -1025,7 +1265,8 @@
+@@ -1025,7 +1266,8 @@
  	.fifo_depth	= SUN8I_FIFO_DEPTH,
  	.has_clk_ctl	= true,
  	.has_sample_mode = true,
