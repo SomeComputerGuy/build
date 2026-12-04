@@ -92,7 +92,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  };
  
  static inline u32 sun6i_spi_read(struct sun6i_spi *sspi, u32 reg)
-@@ -238,6 +269,19 @@
+@@ -238,6 +269,21 @@
  		reg &= ~SUN6I_TFR_CTL_CS_LEVEL;
  
  	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
@@ -100,19 +100,21 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	if (!sspi->cfg->has_bit_mode)
 +		return;
 +
-+	/* Bit-aligned transfers take the chip select from BATC */
++	/* In bit-aligned mode the chip select comes from BATC */
 +	reg = sun6i_spi_read(sspi, SUN6I_BATC_REG);
++	if (!(reg & SUN6I_BATC_WMS_MASK))
++		return;
++
 +	reg &= ~(SUN6I_BATC_TCE | SUN6I_BATC_TBC | SUN6I_BATC_SS_SEL_MASK |
 +		 SUN6I_BATC_SS_LEVEL);
-+	reg |= SUN6I_BATC_SS_OWNER |
-+	       FIELD_PREP(SUN6I_BATC_SS_SEL_MASK, spi_get_chipselect(spi, 0));
++	reg |= FIELD_PREP(SUN6I_BATC_SS_SEL_MASK, spi_get_chipselect(spi, 0));
 +	if (enable)
 +		reg |= SUN6I_BATC_SS_LEVEL;
 +	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg);
  }
  
  static size_t sun6i_spi_max_transfer_size(struct spi_device *spi)
-@@ -443,6 +487,169 @@
+@@ -443,6 +489,174 @@
  	return 0;
  }
  
@@ -198,6 +200,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	struct sun6i_spi *sspi = spi_controller_get_devdata(host);
 +	unsigned long mclk_rate, time_left;
 +	unsigned int div, tx_time;
++	bool cs_level;
 +	int ret = 0;
 +	u32 reg;
 +
@@ -231,6 +234,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	sspi->lsb_first = spi->mode & SPI_LSB_FIRST;
 +
 +	reg = sun6i_spi_read(sspi, SUN6I_TFR_CTL_REG);
++	cs_level = reg & SUN6I_TFR_CTL_CS_LEVEL;
 +	reg &= ~(SUN6I_TFR_CTL_CPOL | SUN6I_TFR_CTL_CPHA);
 +	reg |= SUN6I_TFR_CTL_CS_MANUAL;
 +	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
@@ -239,9 +243,12 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	reg |= SUN6I_GBL_CTL_BUS_ENABLE;
 +	sun6i_spi_write(sspi, SUN6I_GBL_CTL_REG, reg);
 +
-+	reg = sun6i_spi_read(sspi, SUN6I_BATC_REG);
-+	reg &= SUN6I_BATC_SS_LEVEL | SUN6I_BATC_SS_OWNER | SUN6I_BATC_SPOL |
-+	       SUN6I_BATC_SS_SEL_MASK;
++	/* Take the chip select over from TFR_CTL as sun6i_spi_set_cs() left it */
++	reg = sun6i_spi_read(sspi, SUN6I_BATC_REG) & SUN6I_BATC_SPOL;
++	reg |= SUN6I_BATC_SS_OWNER |
++	       FIELD_PREP(SUN6I_BATC_SS_SEL_MASK, spi_get_chipselect(spi, 0));
++	if (cs_level)
++		reg |= SUN6I_BATC_SS_LEVEL;
 +	reg |= FIELD_PREP(SUN6I_BATC_WMS_MASK, spi->mode & SPI_3WIRE ?
 +			  SUN6I_BATC_WMS_3WIRE : SUN6I_BATC_WMS_STD);
 +	reg |= SUN6I_BATC_TBC_INT_EN;
@@ -282,7 +289,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int sun6i_spi_transfer_one(struct spi_controller *host,
  				  struct spi_device *spi,
  				  struct spi_transfer *tfr)
-@@ -463,6 +670,18 @@
+@@ -463,6 +677,18 @@
  	if (tfr->len > SUN6I_MAX_XFER_SIZE)
  		return -EINVAL;
  
@@ -301,7 +308,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	reinit_completion(&sspi->done);
  	reinit_completion(&sspi->dma_rx_done);
  	sspi->tx_buf = tfr->tx_buf;
-@@ -761,6 +980,9 @@
+@@ -761,6 +987,9 @@
  	if (spi_controller_is_target(sspi->host))
  		return sun6i_spi_target_handler(sspi, status);
  
@@ -311,7 +318,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	/* Transfer complete */
  	if (status & SUN6I_INT_CTL_TC) {
  		sun6i_spi_write(sspi, SUN6I_INT_STA_REG, SUN6I_INT_CTL_TC);
-@@ -855,7 +1077,8 @@
+@@ -855,7 +1084,8 @@
  	 * the fifo length we can just fill the fifo and wait for a single
  	 * irq, so don't bother setting up dma
  	 */
@@ -321,7 +328,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int sun6i_spi_probe(struct platform_device *pdev)
-@@ -910,7 +1133,10 @@
+@@ -910,7 +1140,10 @@
  		host->target_abort = sun6i_spi_target_abort;
  	else
  		host->mode_bits |= sspi->cfg->mode_bits;
@@ -333,7 +340,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	host->auto_runtime_pm = true;
  	host->max_transfer_size = sun6i_spi_max_transfer_size;
  
-@@ -1025,7 +1251,8 @@
+@@ -1025,7 +1258,8 @@
  	.fifo_depth	= SUN8I_FIFO_DEPTH,
  	.has_clk_ctl	= true,
  	.has_sample_mode = true,
