@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 03:00:00 +0000
+Subject: [PATCH] media: cedrus: vp8: reject DCT partitions past the frame
+
+The hardware reads the DCT partition sizes from the partition size
+table in the bitstream. They are not checked, so a size past the
+payload makes it fetch outside the source buffer: IOMMU read fault,
+no interrupt, the 2 s watchdog fires.
+
+Read the table and fail the job when the partitions do not fit in the
+payload. This needs a kernel mapping of VP8 source buffers.
+
+Fixes: 3c39a16d30d8 ("media: cedrus: Add support for VP8 decoding")
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -735,15 +735,15 @@
+ 	 * The stateless codecs take their parameters from controls bound to
+ 	 * the source buffer, so they need requests. JPEG carries everything
+ 	 * in the bitstream, which the driver parses: it needs no request but
+-	 * a kernel mapping of the source buffer.
++	 * a kernel mapping of the source buffer. VP8 needs the mapping to
++	 * check the DCT partition sizes in the bitstream.
+ 	 */
+-	if (ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG) {
+-		vq->requires_requests = false;
++	vq->requires_requests = ctx->src_fmt.pixelformat != V4L2_PIX_FMT_JPEG;
++	if (ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG ||
++	    ctx->src_fmt.pixelformat == V4L2_PIX_FMT_VP8_FRAME)
+ 		vq->dma_attrs = 0;
+-	} else {
+-		vq->requires_requests = true;
++	else
+ 		vq->dma_attrs = DMA_ATTR_NO_KERNEL_MAPPING;
+-	}
+ 
+ 	switch (ctx->src_fmt.pixelformat) {
+ 	case V4L2_PIX_FMT_H264_SLICE:
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
+@@ -18,6 +18,7 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/types.h>
++#include <linux/unaligned.h>
+ 
+ #include <media/videobuf2-dma-contig.h>
+ 
+@@ -681,7 +682,9 @@
+ 	dma_addr_t luma_addr, chroma_addr;
+ 	dma_addr_t src_buf_addr;
+ 	size_t payload = vb2_get_plane_payload(src_buf, 0);
+-	size_t min_size;
++	size_t min_size, part_end;
++	const u8 *part_sizes;
++	unsigned int i;
+ 	int header_size;
+ 	u32 reg;
+ 	int ret;
+@@ -691,6 +694,18 @@
+ 	if (payload < min_size || slice->first_part_size > payload - min_size)
+ 		return -EINVAL;
+ 
++	/* The hardware takes the DCT partition sizes from the bitstream. */
++	part_sizes = vb2_plane_vaddr(src_buf, 0);
++	if (!part_sizes)
++		return -EFAULT;
++	part_sizes += header_size + slice->first_part_size;
++	part_end = min_size + slice->first_part_size;
++	for (i = 0; i < slice->num_dct_parts - 1; i++) {
++		part_end += get_unaligned_le24(part_sizes + 3 * i);
++		if (part_end > payload)
++			return -EINVAL;
++	}
++
+ 	cedrus_engine_enable(ctx);
+ 
+ 	cedrus_write(dev, VE_H264_CTRL, VE_H264_CTRL_VP8);
