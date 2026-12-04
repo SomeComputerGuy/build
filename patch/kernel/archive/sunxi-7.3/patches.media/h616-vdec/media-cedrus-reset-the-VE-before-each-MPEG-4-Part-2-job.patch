@@ -26,15 +26,15 @@ through the same setup.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/staging/media/sunxi/cedrus/cedrus_dec.c | 23 +++++++++++++++++++----
+ .../staging/media/sunxi/cedrus/cedrus_dec.c   | 23 +++++++++++++++----
  1 file changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-index 266d98702..639c337ab 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-@@ -24,6 +24,13 @@
- #include "cedrus_dec.h"
+@@ -25,6 +25,13 @@
+ #include "cedrus_enc.h"
  #include "cedrus_hw.h"
  
 +static bool cedrus_is_mpeg4_part2(u32 pixelformat)
@@ -47,7 +47,7 @@ index 266d98702..639c337ab 100644
  void cedrus_device_run(void *priv)
  {
  	struct cedrus_ctx *ctx = priv;
-@@ -162,11 +169,19 @@ void cedrus_device_run(void *priv)
+@@ -168,11 +175,19 @@ void cedrus_device_run(void *priv)
  	 * whenever the engine is switched to or from VP9, as the vendor
  	 * library does whenever it sets up a decoder; every job programs all
  	 * the registers and SRAM it uses.

@@ -28,7 +28,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -307,6 +307,9 @@ struct cedrus_dev {
+@@ -316,6 +316,9 @@ struct cedrus_dev {
  
  	struct reset_control	*rstc;
  
@@ -36,8 +36,8 @@ index 111111111111..222222222222 100644
 +	u32			last_src_pixelformat;
 +
  	unsigned int		capabilities;
- 	u32			ve_mode_ddr;
- 	unsigned int		h265_max_width;
+ 	u8			enc_addr_shift;
+ 	bool			enc_size_8px;
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
@@ -51,7 +51,7 @@ index 111111111111..222222222222 100644
  #include <media/v4l2-device.h>
  #include <media/v4l2-ioctl.h>
  #include <media/v4l2-event.h>
-@@ -152,6 +154,22 @@ void cedrus_device_run(void *priv)
+@@ -158,6 +160,22 @@ void cedrus_device_run(void *priv)
  
  	v4l2_m2m_buf_copy_metadata(run.src, run.dst);
  
@@ -74,8 +74,6 @@ index 111111111111..222222222222 100644
  	cedrus_dst_format_set(dev, &ctx->dst_fmt);
  
  	error = ctx->current_codec->setup(ctx, &run);
--- 
-2.55.0
 -- 
 Armbian
 

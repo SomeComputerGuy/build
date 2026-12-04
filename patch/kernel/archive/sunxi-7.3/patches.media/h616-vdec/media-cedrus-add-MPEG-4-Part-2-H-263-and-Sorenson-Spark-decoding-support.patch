@@ -77,14 +77,14 @@ index 111111111111..222222222222 100644
  
  sunxi-cedrus-y = cedrus.o cedrus_video.o cedrus_hw.o cedrus_dec.o \
  		 cedrus_mpeg2.o cedrus_h264.o cedrus_h265.o \
--		 cedrus_vp8.o cedrus_vp9.o cedrus_vc1.o
-+		 cedrus_vp8.o cedrus_vp9.o cedrus_vc1.o \
+-		 cedrus_vp8.o cedrus_enc_h264.o cedrus_vp9.o cedrus_vc1.o
++		 cedrus_vp8.o cedrus_enc_h264.o cedrus_vp9.o cedrus_vc1.o \
 +		 cedrus_mpeg4.o
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -189,6 +189,47 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+@@ -190,6 +190,47 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
  		if (pic->pqindex > 31)
  			/* PQINDEX is a 5-bit field */
  			return -EINVAL;
@@ -132,7 +132,7 @@ index 111111111111..222222222222 100644
  	}
  
  	return 0;
-@@ -410,6 +451,63 @@ static const struct cedrus_control cedrus_controls[] = {
+@@ -411,6 +452,63 @@ static const struct cedrus_control cedrus_controls[] = {
  		},
  		.capabilities	= CEDRUS_CAPABILITY_VC1_DEC,
  	},
@@ -200,11 +200,11 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -36,9 +36,23 @@
- #define CEDRUS_CAPABILITY_H265_10_DEC	BIT(5)
- #define CEDRUS_CAPABILITY_VP9_DEC	BIT(6)
- #define CEDRUS_CAPABILITY_VC1_DEC	BIT(7)
-+#define CEDRUS_CAPABILITY_MPEG4_DEC	BIT(8)
+@@ -37,9 +37,23 @@
+ #define CEDRUS_CAPABILITY_H264_ENC	BIT(6)
+ #define CEDRUS_CAPABILITY_VP9_DEC	BIT(7)
+ #define CEDRUS_CAPABILITY_VC1_DEC	BIT(8)
++#define CEDRUS_CAPABILITY_MPEG4_DEC	BIT(9)
  
  #define CEDRUS_VC1_MIN_WIDTH		128
  
@@ -224,7 +224,7 @@ index 111111111111..222222222222 100644
  /*
   * The VP9 decoder takes its reconstruction addresses in 1 KiB units, so
   * the chroma plane, at bytesperline * height, must be 1 KiB aligned. A
-@@ -107,6 +121,17 @@ struct cedrus_vc1_run {
+@@ -110,6 +124,17 @@ struct cedrus_vc1_run {
  	unsigned int					num_slices;
  };
  
@@ -242,7 +242,7 @@ index 111111111111..222222222222 100644
  struct cedrus_run {
  	struct vb2_v4l2_buffer	*src;
  	struct vb2_v4l2_buffer	*dst;
-@@ -118,10 +143,12 @@ struct cedrus_run {
+@@ -121,10 +146,12 @@ struct cedrus_run {
  		struct cedrus_vp8_run	vp8;
  		struct cedrus_vp9_run	vp9;
  		struct cedrus_vc1_run	vc1;
@@ -255,7 +255,7 @@ index 111111111111..222222222222 100644
  
  struct cedrus_buffer {
  	struct v4l2_m2m_buffer          m2m_buf;
-@@ -144,6 +171,11 @@ struct cedrus_buffer {
+@@ -148,6 +175,11 @@ struct cedrus_buffer {
  			u32		height;
  			u8		bit_depth;
  		} vp9;
@@ -267,7 +267,7 @@ index 111111111111..222222222222 100644
  	} codec;
  };
  
-@@ -200,6 +232,7 @@ struct cedrus_ctx {
+@@ -206,6 +238,7 @@ struct cedrus_ctx {
  			ssize_t		intra_pred_buf_size;
  		} vp8;
  		struct cedrus_vp9_ctx	*vp9;
@@ -275,7 +275,7 @@ index 111111111111..222222222222 100644
  		struct {
  			void		*aux_buf;
  			dma_addr_t	aux_buf_addr;
-@@ -280,6 +313,7 @@ extern struct cedrus_dec_ops cedrus_dec_ops_h265;
+@@ -291,6 +324,7 @@ extern struct cedrus_dec_ops cedrus_dec_ops_h265;
  extern struct cedrus_dec_ops cedrus_dec_ops_vp8;
  extern struct cedrus_dec_ops cedrus_dec_ops_vp9;
  extern struct cedrus_dec_ops cedrus_dec_ops_vc1;
@@ -287,7 +287,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/m
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-@@ -115,6 +115,37 @@ void cedrus_device_run(void *priv)
+@@ -121,6 +121,37 @@ void cedrus_device_run(void *priv)
  		}
  		break;
  
@@ -329,7 +329,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/me
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -48,6 +48,9 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+@@ -49,6 +49,9 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
  
  	switch (ctx->src_fmt.pixelformat) {
  	case V4L2_PIX_FMT_MPEG2_SLICE:
@@ -1261,7 +1261,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
-@@ -138,8 +138,35 @@
+@@ -137,8 +137,35 @@
  #define VE_DEC_MPEG_MP12HDR_FULL_PEL_BACKWARD_VECTOR(v) \
  	((v) ? BIT(0) : 0)
  
@@ -1297,7 +1297,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_PICCODEDSIZE_WIDTH(w) \
  	SHIFT_AND_MASK_BITS(DIV_ROUND_UP(w, 16), 15, 8)
  #define VE_DEC_MPEG_PICCODEDSIZE_HEIGHT(h) \
-@@ -158,9 +185,15 @@
+@@ -157,9 +184,15 @@
  #define VE_DEC_MPEG_CTRL			(VE_ENGINE_DEC_MPEG + 0x14)
  
  #define VE_DEC_MPEG_CTRL_MC_CACHE_EN		BIT(31)
@@ -1313,7 +1313,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_CTRL_ROTATE_SCALE_OUT_EN	BIT(8)
  #define VE_DEC_MPEG_CTRL_MC_NO_WRITEBACK	BIT(7)
  #define VE_DEC_MPEG_CTRL_ROTATE_IRQ_EN		BIT(6)
-@@ -187,6 +220,8 @@
+@@ -186,6 +219,8 @@
  #define VE_DEC_MPEG_TRIGGER_MPEG4		(0x04 << 24)
  #define VE_DEC_MPEG_TRIGGER_VP62		(0x05 << 24)
  
@@ -1322,7 +1322,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_TRIGGER_VP62_AC_GET_BITS	BIT(7)
  
  #define VE_DEC_MPEG_TRIGGER_STCD_VC1		(0x02 << 4)
-@@ -239,6 +274,16 @@
+@@ -238,6 +273,16 @@
  #define VE_DEC_MPEG_STATUS_CHECK_ERROR \
  	(VE_DEC_MPEG_STATUS_ERROR | VE_DEC_MPEG_STATUS_VLD_DATA_REQ)
  
@@ -1339,7 +1339,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_VLD_ADDR			(VE_ENGINE_DEC_MPEG + 0x28)
  
  #define VE_DEC_MPEG_VLD_ADDR_FIRST_PIC_DATA	BIT(30)
-@@ -256,6 +301,13 @@
+@@ -255,6 +300,13 @@
  #define VE_DEC_MPEG_VLD_LEN			(VE_ENGINE_DEC_MPEG + 0x30)
  #define VE_DEC_MPEG_VLD_END_ADDR		(VE_ENGINE_DEC_MPEG + 0x34)
  
@@ -1353,7 +1353,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_REC_LUMA			(VE_ENGINE_DEC_MPEG + 0x48)
  #define VE_DEC_MPEG_REC_CHROMA			(VE_ENGINE_DEC_MPEG + 0x4c)
  #define VE_DEC_MPEG_FWD_REF_LUMA_ADDR		(VE_ENGINE_DEC_MPEG + 0x50)
-@@ -263,6 +315,23 @@
+@@ -262,6 +314,23 @@
  #define VE_DEC_MPEG_BWD_REF_LUMA_ADDR		(VE_ENGINE_DEC_MPEG + 0x58)
  #define VE_DEC_MPEG_BWD_REF_CHROMA_ADDR		(VE_ENGINE_DEC_MPEG + 0x5c)
  
@@ -1377,7 +1377,7 @@ index 111111111111..222222222222 100644
  #define VE_DEC_MPEG_IQMINPUT			(VE_ENGINE_DEC_MPEG + 0x80)
  
  #define VE_DEC_MPEG_IQMINPUT_FLAG_INTRA		(0x01 << 14)
-@@ -270,6 +339,16 @@
+@@ -269,6 +338,16 @@
  #define VE_DEC_MPEG_IQMINPUT_WEIGHT(i, v) \
  	(SHIFT_AND_MASK_BITS(i, 13, 8) | SHIFT_AND_MASK_BITS(v, 7, 0))
  

@@ -26,11 +26,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  3 files changed, 20 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index ec81dc10a..6fa169df2 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -39,6 +39,11 @@
- #define CEDRUS_CAPABILITY_MPEG4_DEC	BIT(8)
+@@ -40,6 +40,11 @@
+ #define CEDRUS_CAPABILITY_MPEG4_DEC	BIT(9)
  
  #define CEDRUS_VC1_MIN_WIDTH		128
 +/*
@@ -42,7 +42,7 @@ index ec81dc10a..6fa169df2 100644
  /* The engine counts macroblock columns in 8 bits. */
  #define CEDRUS_MPEG4_MAX_WIDTH		4080
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c b/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
-index 4025c57c1..1962c2047 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
 @@ -556,6 +556,15 @@ static int cedrus_vc1_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -70,7 +70,7 @@ index 4025c57c1..1962c2047 100644
  	 * Start the bit reader after the start code of an Advanced profile
  	 * buffer: with start-code detection enabled, reading over a start code
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-index 0e87f24f6..54a89d1ca 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 @@ -230,12 +230,14 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,

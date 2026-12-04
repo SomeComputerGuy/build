@@ -35,7 +35,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -37,9 +37,12 @@
+@@ -38,9 +38,12 @@
   */
  static int cedrus_check_pic_size(struct cedrus_ctx *ctx, u32 width, u32 height)
  {
@@ -49,7 +49,7 @@ index 111111111111..222222222222 100644
  		return -EINVAL;
  
  	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
-@@ -976,6 +979,9 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+@@ -980,6 +983,9 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
  	 * chroma (luma is fine); the 256-bit mode decodes all codecs correctly.
  	 */
  	.ve_mode_ddr	= VE_MODE_DDR_MODE_BW_256,
@@ -58,12 +58,12 @@ index 111111111111..222222222222 100644
 +	.h265_max_height = 4320,
  };
  
- static const struct of_device_id cedrus_dt_match[] = {
+ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -272,6 +272,12 @@ struct cedrus_variant {
+@@ -278,6 +278,12 @@ struct cedrus_variant {
  	unsigned int	capabilities;
  	unsigned int	mod_rate;
  	u32		ve_mode_ddr;
@@ -76,9 +76,9 @@ index 111111111111..222222222222 100644
  	/*
  	 * Newer SoCs (e.g. A523/sun55iw3) have no dedicated VE SRAM region to
  	 * remap via the system-control block; the VE does physical DMA from
-@@ -303,6 +309,8 @@ struct cedrus_dev {
- 
- 	unsigned int		capabilities;
+@@ -314,6 +320,8 @@ struct cedrus_dev {
+ 	u8			enc_addr_shift;
+ 	bool			enc_size_8px;
  	u32			ve_mode_ddr;
 +	unsigned int		h265_max_width;
 +	unsigned int		h265_max_height;
@@ -89,7 +89,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/me
 index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -82,7 +82,11 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+@@ -83,7 +83,11 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
  		return -EINVAL;
  	}
  
@@ -102,9 +102,9 @@ index 111111111111..222222222222 100644
  		reg |= VE_MODE_PIC_WIDTH_IS_4096;
  	if (ctx->src_fmt.width > 2048)
  		reg |= VE_MODE_PIC_WIDTH_MORE_2048;
-@@ -340,6 +344,8 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
- 
- 	dev->capabilities = variant->capabilities;
+@@ -346,6 +350,8 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 	dev->enc_addr_shift = variant->enc_addr_shift;
+ 	dev->enc_size_8px = variant->enc_size_8px;
  	dev->ve_mode_ddr = variant->ve_mode_ddr;
 +	dev->h265_max_width = variant->h265_max_width;
 +	dev->h265_max_height = variant->h265_max_height;

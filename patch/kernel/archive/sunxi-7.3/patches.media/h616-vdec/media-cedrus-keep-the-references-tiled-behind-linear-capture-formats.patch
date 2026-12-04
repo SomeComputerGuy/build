@@ -27,42 +27,42 @@ as large (4K NV12: 12.4 MB -> 25.0 MB of IOMMU-mapped system memory).
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/staging/media/sunxi/cedrus/cedrus.c       |   1 +
- drivers/staging/media/sunxi/cedrus/cedrus.h       | 100 ++++++++++++++++++----
- drivers/staging/media/sunxi/cedrus/cedrus_dec.c   |   9 +-
- drivers/staging/media/sunxi/cedrus/cedrus_h264.c  |  23 +++--
- drivers/staging/media/sunxi/cedrus/cedrus_h265.c  |  11 ++-
- drivers/staging/media/sunxi/cedrus/cedrus_hw.c    |  62 ++++++++++++++
- drivers/staging/media/sunxi/cedrus/cedrus_hw.h    |   6 ++
- drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c |  19 ++--
- drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c |  19 ++--
- drivers/staging/media/sunxi/cedrus/cedrus_regs.h  |   5 ++
- drivers/staging/media/sunxi/cedrus/cedrus_vc1.c   |  19 ++--
- drivers/staging/media/sunxi/cedrus/cedrus_video.c |   7 +-
- drivers/staging/media/sunxi/cedrus/cedrus_vp8.c   |  14 +--
- drivers/staging/media/sunxi/cedrus/cedrus_vp9.c   |  23 ++++-
+ drivers/staging/media/sunxi/cedrus/cedrus.c   |   1 +
+ drivers/staging/media/sunxi/cedrus/cedrus.h   | 100 +++++++++++++++---
+ .../staging/media/sunxi/cedrus/cedrus_dec.c   |   9 +-
+ .../staging/media/sunxi/cedrus/cedrus_h264.c  |  23 ++--
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  |  11 +-
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    |  62 +++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_hw.h    |   6 ++
+ .../staging/media/sunxi/cedrus/cedrus_mpeg2.c |  19 ++--
+ .../staging/media/sunxi/cedrus/cedrus_mpeg4.c |  19 ++--
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |   5 +
+ .../staging/media/sunxi/cedrus/cedrus_vc1.c   |  19 ++--
+ .../staging/media/sunxi/cedrus/cedrus_video.c |   7 +-
+ .../staging/media/sunxi/cedrus/cedrus_vp8.c   |  14 ++-
+ .../staging/media/sunxi/cedrus/cedrus_vp9.c   |  23 +++-
  14 files changed, 263 insertions(+), 55 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
-index aac0ec9..6b817c6 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -1010,6 +1010,7 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+@@ -1014,6 +1014,7 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
  	/* H.265 Main10@L5.1, up to 6K (H616 user manual, 4.4.1). */
  	.h265_max_width	= 6144,
  	.h265_max_height = 4320,
 +	.linear_out_secondary = true,
  };
  
- static const struct of_device_id cedrus_dt_match[] = {
+ static const struct cedrus_variant sun55i_a523_cedrus_variant = {
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index 6fa169d..555e7d8 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -309,6 +309,11 @@ struct cedrus_variant {
- 	 * those, which would otherwise fail with -ENOENT (no allwinner,sram).
- 	 */
+@@ -317,6 +317,11 @@ struct cedrus_variant {
  	bool		quirk_no_sram;
+ 	u8		enc_addr_shift;
+ 	bool		enc_size_8px;
 +	/*
 +	 * The secondary output writes the linear capture formats while the
 +	 * references stay tiled, see cedrus_fmt_is_tiled_behind().
@@ -71,7 +71,7 @@ index 6fa169d..555e7d8 100644
  };
  
  struct cedrus_dev {
-@@ -338,6 +343,7 @@ struct cedrus_dev {
+@@ -349,6 +354,7 @@ struct cedrus_dev {
  	u32			ve_mode_ddr;
  	unsigned int		h265_max_width;
  	unsigned int		h265_max_height;
@@ -79,7 +79,7 @@ index 6fa169d..555e7d8 100644
  
  	struct delayed_work	watchdog_work;
  };
-@@ -430,6 +436,37 @@ static inline bool cedrus_recon_is_afbc(struct cedrus_ctx *ctx)
+@@ -449,6 +455,37 @@ static inline bool cedrus_recon_is_afbc(struct cedrus_ctx *ctx)
  	return cedrus_dst_is_afbc(ctx) || cedrus_dst_is_p010(ctx);
  }
  
@@ -117,7 +117,7 @@ index 6fa169d..555e7d8 100644
  /*
   * H.265 10-bit pictures from 5K up (the vendor library's threshold: 5120
   * wide or 2880 high) can be written at half their size in each direction
-@@ -469,17 +506,44 @@ static inline u32 cedrus_afbc_10_size(unsigned int width, unsigned int height)
+@@ -488,17 +525,44 @@ static inline u32 cedrus_afbc_10_size(unsigned int width, unsigned int height)
  
  /*
   * Offset of the hidden reconstruction surface, which follows the
@@ -165,7 +165,7 @@ index 6fa169d..555e7d8 100644
   *
   * A linear 8-bit NV12 + 2-bit reconstruction would also work, but motion
   * compensation from linear references is slow (several times the read
-@@ -487,13 +551,16 @@ static inline u32 cedrus_p010_recon_offset(const struct v4l2_pix_format *fmt)
+@@ -506,13 +570,16 @@ static inline u32 cedrus_p010_recon_offset(const struct v4l2_pix_format *fmt)
   * on the H616. AFBC references are read compressed.
   */
  static inline struct v4l2_pix_format
@@ -183,7 +183,7 @@ index 6fa169d..555e7d8 100644
  	}
  
  	return fmt;
-@@ -501,7 +568,7 @@ cedrus_dst_frame_fmt_of(const struct v4l2_pix_format *dst_fmt)
+@@ -520,7 +587,7 @@ cedrus_dst_frame_fmt_of(const struct v4l2_pix_format *dst_fmt)
  
  static inline struct v4l2_pix_format cedrus_dst_frame_fmt(struct cedrus_ctx *ctx)
  {
@@ -192,7 +192,7 @@ index 6fa169d..555e7d8 100644
  
  	/* The references of a scaled-down output have the coded size. */
  	if (cedrus_fmt_is_scaled(ctx, &ctx->dst_fmt)) {
-@@ -514,23 +581,24 @@ static inline struct v4l2_pix_format cedrus_dst_frame_fmt(struct cedrus_ctx *ctx
+@@ -533,23 +600,24 @@ static inline struct v4l2_pix_format cedrus_dst_frame_fmt(struct cedrus_ctx *ctx
  
  /*
   * Address of a plane of the reconstruction/reference surface of a buffer
@@ -224,7 +224,7 @@ index 6fa169d..555e7d8 100644
  
  	return addr + (dma_addr_t)fmt.bytesperline * fmt.height * plane;
  }
-@@ -540,7 +608,7 @@ static inline dma_addr_t cedrus_dst_frame_addr(struct cedrus_ctx *ctx,
+@@ -559,7 +627,7 @@ static inline dma_addr_t cedrus_dst_frame_addr(struct cedrus_ctx *ctx,
  					       struct vb2_buffer *buf,
  					       unsigned int plane)
  {
@@ -233,7 +233,7 @@ index 6fa169d..555e7d8 100644
  }
  
  /*
-@@ -578,7 +646,7 @@ cedrus_dst_10bit_extra_size(struct cedrus_ctx *ctx,
+@@ -597,7 +665,7 @@ cedrus_dst_10bit_extra_size(struct cedrus_ctx *ctx,
  		}
  
  		/* Hidden AFBC reconstruction surface, 4 KiB aligned. */
@@ -242,7 +242,7 @@ index 6fa169d..555e7d8 100644
  		       cedrus_afbc_10_size(width, height);
  	}
  
-@@ -596,8 +664,8 @@ static inline void cedrus_write_ref_buf_addr(struct cedrus_ctx *ctx,
+@@ -615,8 +683,8 @@ static inline void cedrus_write_ref_buf_addr(struct cedrus_ctx *ctx,
  	struct cedrus_dev *dev = ctx->dev;
  	struct vb2_buffer *buf = vb2_find_buffer(q, timestamp);
  
@@ -254,10 +254,10 @@ index 6fa169d..555e7d8 100644
  
  static inline struct cedrus_buffer *
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-index 639c337..68bd6ae 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-@@ -185,7 +185,14 @@ void cedrus_device_run(void *priv)
+@@ -191,7 +191,14 @@ void cedrus_device_run(void *priv)
  		reset_control_reset(dev->rstc);
  	dev->last_src_pixelformat = ctx->src_fmt.pixelformat;
  
@@ -274,7 +274,7 @@ index 639c337..68bd6ae 100644
  	error = ctx->current_codec->setup(ctx, &run);
  	if (error)
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
-index 2dd7fed..3b5adcc 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
 @@ -84,8 +84,8 @@ static void cedrus_fill_ref_pic(struct cedrus_ctx *ctx,
@@ -335,7 +335,7 @@ index 2dd7fed..3b5adcc 100644
  		     ctx->codec.h264.pic_info_buf_dma);
  	cedrus_write(dev, VE_H264_EXTRA_BUFFER2,
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-index 89f321f..e072a6d 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 @@ -839,9 +839,18 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -359,10 +359,10 @@ index 89f321f..e072a6d 100644
  	cedrus_write(dev, VE_DEC_H265_CTRL, reg);
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-index 21e0ee9..2afe55d 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -164,6 +164,67 @@ void cedrus_dst_format_set(struct cedrus_dev *dev,
+@@ -165,6 +165,67 @@ void cedrus_dst_format_set(struct cedrus_dev *dev,
  	}
  }
  
@@ -430,7 +430,7 @@ index 21e0ee9..2afe55d 100644
  /*
   * Program the secondary ("scale-down/rotate") output engine to write the
   * userspace-visible P010 surface at the start of the capture buffer.  The
-@@ -345,6 +406,7 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+@@ -351,6 +412,7 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
  	dev->ve_mode_ddr = variant->ve_mode_ddr;
  	dev->h265_max_width = variant->h265_max_width;
  	dev->h265_max_height = variant->h265_max_height;
@@ -439,7 +439,7 @@ index 21e0ee9..2afe55d 100644
  	irq_dec = platform_get_irq(dev->pdev, 0);
  	if (irq_dec <= 0)
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
-index e0d4302..40a1cb2 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
 @@ -20,6 +20,12 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx);
@@ -456,7 +456,7 @@ index e0d4302..40a1cb2 100644
  void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
  				struct vb2_buffer *dst_buf,
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
-index 8bb4fcc..d83cba0 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 @@ -178,18 +178,18 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -499,7 +499,7 @@ index 8bb4fcc..d83cba0 100644
  
  	return 0;
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
-index 0bdd71a..6101ae4 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg4.c
 @@ -750,18 +750,18 @@ static int cedrus_mpeg4_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -542,10 +542,10 @@ index 0bdd71a..6101ae4 100644
  
  	/* Bitstream. */
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
-index 6b6cef8..e1d2089 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
-@@ -89,6 +89,7 @@
+@@ -88,6 +88,7 @@
  #define VE_SECONDARY_OUT_FMT_EXT		(0x01 << 30)
  #define VE_SECONDARY_OUT_FMT_YU12		(0x02 << 30)
  #define VE_SECONDARY_OUT_FMT_YV12		(0x03 << 30)
@@ -553,7 +553,7 @@ index 6b6cef8..e1d2089 100644
  #define VE_CHROMA_BUF_LEN_SDRT(l)		SHIFT_AND_MASK_BITS(l, 27, 0)
  
  #define VE_PRIMARY_OUT_FMT			0xec
-@@ -353,6 +354,7 @@
+@@ -352,6 +353,7 @@
  #define VE_DEC_MPEG_CRTMBADDR			(VE_ENGINE_DEC_MPEG + 0xc8)
  #define VE_DEC_MPEG_ROT_LUMA			(VE_ENGINE_DEC_MPEG + 0xcc)
  #define VE_DEC_MPEG_ROT_CHROMA			(VE_ENGINE_DEC_MPEG + 0xd0)
@@ -561,7 +561,7 @@ index 6b6cef8..e1d2089 100644
  
  #define VE_DEC_H265_DEC_NAL_HDR			(VE_ENGINE_DEC_H265 + 0x00)
  
-@@ -822,6 +824,7 @@
+@@ -821,6 +823,7 @@
  
  #define VE_H264_CTRL			0x220
  #define VE_H264_CTRL_VP8			BIT(29)
@@ -569,7 +569,7 @@ index 6b6cef8..e1d2089 100644
  #define VE_H264_CTRL_VLD_DATA_REQ_INT		BIT(2)
  #define VE_H264_CTRL_DECODE_ERR_INT		BIT(1)
  #define VE_H264_CTRL_SLICE_DECODE_INT		BIT(0)
-@@ -862,6 +865,8 @@
+@@ -861,6 +864,8 @@
  #define VE_H264_VLD_LEN			0x238
  #define VE_H264_VLD_END			0x23c
  #define VE_H264_SDROT_CTRL		0x240
@@ -579,7 +579,7 @@ index 6b6cef8..e1d2089 100644
  #define VE_H264_EXTRA_BUFFER1		0x250
  #define VE_H264_EXTRA_BUFFER2		0x254
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c b/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
-index 18346c3..1b70869 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_vc1.c
 @@ -905,8 +905,8 @@ static int cedrus_vc1_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -632,7 +632,7 @@ index 18346c3..1b70869 100644
  
  	return 0;
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-index 54a89d1..21b0eb1 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 @@ -512,6 +512,8 @@ static int cedrus_try_fmt_vid_cap_p(struct cedrus_ctx *ctx,
@@ -664,7 +664,7 @@ index 54a89d1..21b0eb1 100644
  		vb2_set_plane_payload(vb, 0, payload);
  	}
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
-index febfe8a..062b3b0 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
 @@ -817,8 +817,8 @@ static int cedrus_vp8_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
@@ -696,7 +696,7 @@ index febfe8a..062b3b0 100644
  	if (slice->lf.level) {
  		ctx->codec.vp8.last_filter_type =
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
-index e2553ce..639c458 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
 @@ -821,7 +821,7 @@ static dma_addr_t cedrus_vp9_frame_addr(struct cedrus_ctx *ctx,

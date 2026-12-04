@@ -24,10 +24,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
-index ad6103319..f826fe3aa 100644
+index 111111111111..222222222222 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -983,7 +983,12 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
+@@ -997,7 +997,12 @@ static const struct cedrus_variant sun50i_h616_cedrus_variant = {
  			  CEDRUS_CAPABILITY_VP9_DEC |
  			  CEDRUS_CAPABILITY_VC1_DEC |
  			  CEDRUS_CAPABILITY_MPEG4_DEC,
@@ -38,9 +38,9 @@ index ad6103319..f826fe3aa 100644
 +	 * Main10 at 61 fps and VP9 Profile 2 at 58, 624 MHz gives 63 and 59.5.
 +	 */
 +	.mod_rate	= 624000000,
+ 	.enc_addr_shift	= 8,
+ 	.enc_size_8px	= true,
  	/*
- 	 * With the 128-bit DDR mode, H.264 and VP8 read corrupted reference
- 	 * chroma (luma is fine); the 256-bit mode decodes all codecs correctly.
 -- 
 2.43.0
 
