@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 19:00:00 +0000
+Subject: media: cedrus: h264 enc: size the sub-pixel buffer by the
+ source stride
+
+For the H616/H618 encoder by Klebiano, a port of Bootlin's cedrus H.264
+encoder (Paul Kocialkowski).
+
+PARA1 13:10 carries the source stride in macroblocks / 48 and the engine
+lays the sub-pixel rows out by it, but the buffer is sized from the
+picture width. A bytesperline padded past the next multiple of 48
+macroblocks (1280 wide with bytesperline 4608) makes the engine read
+past the end of the buffer: an IOMMU read fault and an encode timeout,
+seen on an H616 with another port of the same Bootlin code.
+
+Size the buffer from the larger of the width and the stride, and limit
+bytesperline to what the 4-bit PARA1 field holds instead of 32 times
+the width.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ .../media/sunxi/cedrus/cedrus_enc_h264.c        | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+@@ -616,17 +616,21 @@ static int cedrus_enc_h264_buffer_setup(struct cedrus_ctx *cedrus_ctx,
+ 		cedrus_buffer->codec.enc;
+ 	struct v4l2_pix_format *pix_format =
+ 		&cedrus_ctx->src_fmt;
+-	unsigned int width_mbs, height_mbs;
++	unsigned int width_mbs, height_mbs, subpix_mbs;
+ 	unsigned int subpix_size_width, subpix_size_height;
+ 	int ret;
+ 
+ 	width_mbs = DIV_ROUND_UP(pix_format->width, 16);
+ 	height_mbs = DIV_ROUND_UP(pix_format->height, 16);
+ 
+-	/* Sub-pixel Buffer */
++	/*
++	 * Sub-pixel Buffer: the engine lays its rows out by the stride it is
++	 * given in PARA1 (the source stride), which can exceed the width.
++	 */
+ 
+-	subpix_size_width = ALIGN_DOWN((width_mbs + 47) * 2 / 3, 32) +
+-			    ALIGN(width_mbs, 32) * 2;
++	subpix_mbs = max(width_mbs, pix_format->bytesperline / 16);
++	subpix_size_width = ALIGN_DOWN((subpix_mbs + 47) * 2 / 3, 32) +
++			    ALIGN(subpix_mbs, 32) * 2;
+ 	subpix_size_height = (height_mbs * 16 + 72) / 8;
+ 
+ 	h264_buffer->subpix_size = subpix_size_width * subpix_size_height;
+@@ -1809,6 +1813,9 @@ irqreturn_t cedrus_enc_irq(struct cedrus_ctx *ctx)
+ 
+ /* Format helpers */
+ 
++/* The PARA1 stride field holds 4 bits of macroblocks / 48. */
++#define CEDRUS_ENC_MAX_BYTESPERLINE	(15 * 48 * 16)
++
+ static void cedrus_enc_prepare_src_fmt(struct v4l2_pix_format *pix)
+ {
+ 	unsigned int width = pix->width;
+@@ -1818,7 +1825,7 @@ static void cedrus_enc_prepare_src_fmt(struct v4l2_pix_format *pix)
+ 	v4l2_apply_frmsize_constraints(&width, &height,
+ 				       &cedrus_enc_h264_frmsize);
+ 
+-	if (bytesperline < width || bytesperline > (32 * width))
++	if (bytesperline < width || bytesperline > CEDRUS_ENC_MAX_BYTESPERLINE)
+ 		bytesperline = width;
+ 
+ 	bytesperline = ALIGN(bytesperline, 16);
+-- 
+Armbian
+
