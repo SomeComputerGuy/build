@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 13:00:00 +0000
+Subject: wireless: uwe5622: stop the spurious Bluetooth wake after suspend
+
+With the wake lines armed, every suspend ended after about a second
+through BT_WAKE_HOST, also with no traffic for the host. The suspend
+hook puts the controller into the vendor WoBLE mode, in which it wakes
+the host on its own; its wake list would come from an Android
+bt_config.conf and is never sent, and the Bluetooth stack has already
+set up the events that may wake (event filter, scan, accept list).
+
+Leave WoBLE off in suspend unless the new "woble" parameter asks for
+it. Arm BT_WAKE_HOST only for a wakeup-enabled tty and WL_WAKE_HOST only
+for a wakeup-enabled SDIO function, and tell the firmware to keep the
+two lines apart, as the Rockchip and Amlogic builds do, so that WLAN
+packets raise WL_WAKE_HOST and the wakeup is counted on the right
+device.
+
+Keep the two interrupts enabled and switch only their wakeup setting:
+an edge latched while they were disabled was delivered as a wakeup
+event when the first suspend enabled them.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ tty-sdio/tty.c                      | 10 ++++++++
+ tty-sdio/woble.c                    | 11 +++++---
+ unisocwcn/include/marlin_platform.h |  1 +
+ unisocwcn/platform/wcn_boot.c       |  3 ++-
+ unisocwcn/sdio/sdiohal.h            |  3 ++-
+ unisocwcn/sdio/sdiohal_main.c       | 49 +++++++++++++++++-------------------
+ 6 files changed, 46 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/tty-sdio/tty.c b/drivers/net/wireless/uwe5622/tty-sdio/tty.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/tty-sdio/tty.c
++++ b/drivers/net/wireless/uwe5622/tty-sdio/tty.c
+@@ -611,10 +611,20 @@ static inline void mtty_destroy_pdata(struct mtty_init_data **init)
+ }
+ 
+ #ifdef WOBLE_FUN
++static bool mtty_may_wakeup(void)
++{
++	struct tty_struct *tty = mtty_dev->tty;
++
++	return atomic_read(&mtty_dev->state) == MTTY_STATE_OPEN && tty &&
++	       tty->dev && device_may_wakeup(tty->dev);
++}
++
+ static int bt_tx_powerchange(int channel, int is_resume)
+ {
+ 	unsigned long power_state = marlin_get_power_state();
+ 	pr_info("%s is_resume =%d", __func__, is_resume);
++	if (!is_resume)
++		marlin_bt_wake_host(mtty_may_wakeup());
+ 	if (test_bit(MARLIN_BLUETOOTH, &power_state)) {
+ 		if (!is_resume) {
+ 			hci_set_ap_sleep_mode(WOBLE_IS_NOT_SHUTDOWN, WOBLE_IS_NOT_RESUME);
+diff --git a/drivers/net/wireless/uwe5622/tty-sdio/woble.c b/drivers/net/wireless/uwe5622/tty-sdio/woble.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/tty-sdio/woble.c
++++ b/drivers/net/wireless/uwe5622/tty-sdio/woble.c
+@@ -37,6 +37,11 @@ const woble_config_t s_woble_config_cust = {WOBLE_MOD_ENABLE, WOBLE_SLEEP_MOD_CO
+ 
+ mtty_bt_wake_t bt_wake_dev_db[MAX_WAKE_DEVICE_MAX_NUM];
+ 
++static bool woble;
++module_param(woble, bool, 0644);
++MODULE_PARM_DESC(woble,
++	"Let the controller wake a suspended host on its own (vendor WoBLE mode) instead of on the events the Bluetooth stack left enabled");
++
+ int woble_init(void)
+ {
+ 	memset(&hci_cmd, 0, sizeof(struct hci_cmd_t));
+@@ -285,10 +290,10 @@ void hci_set_ap_sleep_mode(int is_shutdown, int is_resume)
+ 	p = payload->data;
+ 
+ 	payload->len = 6;
+-	if (is_resume && !is_shutdown) {
+-		UINT8_TO_STREAM(p, 0);
+-	} else {
++	if (is_shutdown || (woble && !is_resume)) {
+ 		UINT8_TO_STREAM(p, s_woble_config_cust.woble_mod);
++	} else {
++		UINT8_TO_STREAM(p, WOBLE_MOD_DISABLE);
+ 	}
+ 
+ 	if (is_shutdown) {
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+@@ -97,6 +97,7 @@ enum wcn_chip_id_type wcn_get_chip_type(void);
+ unsigned long marlin_get_power_state(void);
+ unsigned char marlin_get_bt_wl_wake_host_en(void);
+ bool marlin_bt_can_wake_host(void);
++void marlin_bt_wake_host(bool enable);
+ int marlin_get_wcn_module_vendor(void);
+ int marlin_get_ant_num(void);
+ void marlin_power_off(enum marlin_sub_sys subsys);
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+@@ -2343,7 +2343,8 @@ static void marlin_send_sdio_config_to_cp_vendor(void)
+ 	 * 1: if BT_WAKEUP_HOST en, ONLY bt packets can wake host;
+ 	 *    if WL_WAKEUP_HOST en, ONLY wifi packets can wake host
+ 	 */
+-#if (defined(CONFIG_AML_BOARD) || defined(CONFIG_RK_BOARD))
++#if (defined(CONFIG_AML_BOARD) || defined(CONFIG_RK_BOARD) || \
++     defined(CONFIG_AW_BOARD))
+ 	sdio_cfg.cfg.wake_host_data_separation = 1;
+ 	WCN_DEBUG("sdio_config wake_host_data_separation:[yes]\n");
+ #else
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
+@@ -336,7 +336,8 @@ struct sdiohal_data_t {
+ 	unsigned char irq_type;
+ 	/* WL_WAKE_HOST and BT_WAKE_HOST lines, 0 when not described */
+ 	int wake_irq[SDIOHAL_WAKE_IRQ_NUM];
+-	bool wake_irq_armed;
++	bool wake_irq_armed[SDIOHAL_WAKE_IRQ_NUM];
++	bool bt_wake_host;
+ 
+ 	/* tx data list for send */
+ 	struct sdiohal_list_t tx_list_head;
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
+@@ -1555,10 +1555,6 @@ static irqreturn_t sdiohal_wake_irq_handler(int irq, void *dev)
+ 	return IRQ_HANDLED;
+ }
+ 
+-/*
+- * The chip only raises WL_WAKE_HOST / BT_WAKE_HOST after AP_SUSPEND, so the
+- * interrupts stay disabled outside of a system suspend.
+- */
+ static void sdiohal_wake_irq_init(struct sdio_func *func)
+ {
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+@@ -1573,7 +1569,6 @@ static void sdiohal_wake_irq_init(struct sdio_func *func)
+ 		if (irq <= 0)
+ 			continue;
+ 
+-		irq_set_status_flags(irq, IRQ_NOAUTOEN);
+ 		ret = devm_request_irq(dev, irq, sdiohal_wake_irq_handler, 0,
+ 				       sdiohal_wake_irq_names[i], dev);
+ 		if (ret) {
+@@ -1584,30 +1579,22 @@ static void sdiohal_wake_irq_init(struct sdio_func *func)
+ 		p_data->wake_irq[i] = irq;
+ 		found = true;
+ 	}
+-	p_data->wake_irq_armed = false;
++	memset(p_data->wake_irq_armed, 0, sizeof(p_data->wake_irq_armed));
+ 	if (found)
+ 		device_init_wakeup(dev, true);
+ }
+ 
+-static void sdiohal_wake_irq_arm(struct sdiohal_data_t *p_data, bool arm)
++static void sdiohal_wake_irq_arm(struct sdiohal_data_t *p_data, int i,
++				 bool arm)
+ {
+-	int i;
+-
+-	if (p_data->wake_irq_armed == arm)
++	if (p_data->wake_irq[i] <= 0 || p_data->wake_irq_armed[i] == arm)
+ 		return;
+ 
+-	for (i = 0; i < SDIOHAL_WAKE_IRQ_NUM; i++) {
+-		if (p_data->wake_irq[i] <= 0)
+-			continue;
+-		if (arm) {
+-			enable_irq(p_data->wake_irq[i]);
+-			enable_irq_wake(p_data->wake_irq[i]);
+-		} else {
+-			disable_irq_wake(p_data->wake_irq[i]);
+-			disable_irq(p_data->wake_irq[i]);
+-		}
+-	}
+-	p_data->wake_irq_armed = arm;
++	if (arm)
++		enable_irq_wake(p_data->wake_irq[i]);
++	else
++		disable_irq_wake(p_data->wake_irq[i]);
++	p_data->wake_irq_armed[i] = arm;
+ }
+ 
+ bool marlin_bt_can_wake_host(void)
+@@ -1616,6 +1603,13 @@ bool marlin_bt_can_wake_host(void)
+ }
+ EXPORT_SYMBOL_GPL(marlin_bt_can_wake_host);
+ 
++/* The Bluetooth driver says before each suspend whether its line may wake. */
++void marlin_bt_wake_host(bool enable)
++{
++	sdiohal_get_data()->bt_wake_host = enable;
++}
++EXPORT_SYMBOL_GPL(marlin_bt_wake_host);
++
+ static int sdiohal_suspend(struct device *dev)
+ {
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+@@ -1654,8 +1648,8 @@ static int sdiohal_suspend(struct device *dev)
+ 	sdio_record_power_notify(false);
+ #endif
+ 
+-	if (device_may_wakeup(dev))
+-		sdiohal_wake_irq_arm(p_data, true);
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_WL, device_may_wakeup(dev));
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_BT, p_data->bt_wake_host);
+ 
+ 	if (marlin_get_bt_wl_wake_host_en()) {
+ 		/* Inform CP side that AP will enter into suspend status. */
+@@ -1702,7 +1696,8 @@ static int sdiohal_resume(struct device *dev)
+ 
+ 	sdiohal_info("[%s]enter\n", __func__);
+ 
+-	sdiohal_wake_irq_arm(p_data, false);
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_WL, false);
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_BT, false);
+ 
+ #if (defined(CONFIG_WCN_RESUME_KEEPPWR_RESETSDIO) ||\
+ 	defined(CONFIG_WCN_RESUME_POWER_DOWN))
+@@ -2129,7 +2124,9 @@ static void sdiohal_remove(struct sdio_func *func)
+ 	sdiohal_set_card_present(0);
+ #endif
+ 
+-	sdiohal_wake_irq_arm(p_data, false);
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_WL, false);
++	sdiohal_wake_irq_arm(p_data, SDIOHAL_WAKE_IRQ_BT, false);
++	p_data->bt_wake_host = false;
+ 	memset(p_data->wake_irq, 0, sizeof(p_data->wake_irq));
+ 	device_init_wakeup(&func->dev, false);
+ 
+-- 
+Armbian
+
