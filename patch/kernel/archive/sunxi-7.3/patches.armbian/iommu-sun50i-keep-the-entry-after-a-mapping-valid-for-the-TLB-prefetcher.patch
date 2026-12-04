@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 17:00:00 +0000
+Subject: iommu: sun50i: Keep the entry after a mapping valid for the TLB
+ prefetcher
+
+The TLB prefetcher walks the page after the one a master accesses. At
+the last page of a buffer that page is usually not mapped, the walk
+fails and the IOMMU raises a page table interrupt, once per pass of the
+master over the buffer. Allwinner's driver for the H616 turns the
+prefetcher off, and for later revisions of the IOMMU it sets a "prefetch
+valid fix mode" that the H616 does not have.
+
+On the H616 this costs the display engine's write-back unit, a writer on
+master 0, its captures: at 1024x768 on an idle board each capture raised
+one such interrupt, and the first capture after the output was enabled
+ended with a FIFO overflow in 14 of 20 cases, repeats included 23
+overflows in 20 captures. With the prefetcher off for the test it was 4
+of 20, with no interrupt.
+
+Keep the prefetcher on and give it a valid entry to find: while nothing
+is mapped after the last page of a mapping, that entry is a guard, valid,
+in the authority domain that gives no master read or write access, and
+pointing at a page the driver owns. An access to it is still reported, as
+a permission fault. The guard goes when the page before it is unmapped
+or when a mapping takes its place.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -131,6 +131,9 @@
+ 
+ 	/* For each master, all the masters of the device it belongs to */
+ 	u32 sibling_masters[32];
++
++	/* Target of the guard entries, never accessed */
++	phys_addr_t guard_page;
+ };
+ 
+ struct sun50i_iommu_domain {
+@@ -336,6 +339,31 @@
+ 	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
+ }
+ 
++/*
++ * The TLB prefetcher walks the page after the one a master accesses. Where
++ * that page is not mapped the walk fails and raises a page table interrupt,
++ * once per pass of a master over the last page of a buffer. The entry after
++ * a mapping's last page is therefore kept valid as long as nothing is mapped
++ * there: a guard, without access rights for any master and pointing at a
++ * page of ours, so that an access to it still faults.
++ */
++static u32 sun50i_mk_guard_pte(struct sun50i_iommu *iommu)
++{
++	return sun50i_mk_pte(iommu->guard_page, 0);
++}
++
++static bool sun50i_pte_is_mapping(struct sun50i_iommu_domain *sun50i_domain,
++				  u32 pte)
++{
++	struct sun50i_iommu *iommu = sun50i_domain->iommu;
++
++	if (!sun50i_pte_is_page_valid(pte))
++		return false;
++
++	/* no guards before the first attach */
++	return !iommu || pte != sun50i_mk_guard_pte(iommu);
++}
++
+ static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
+ 				  unsigned long iova)
+ {
+@@ -625,6 +653,40 @@
+ 	return page_table;
+ }
+ 
++static u32 *sun50i_iommu_get_pte(struct sun50i_iommu_domain *sun50i_domain,
++				 dma_addr_t iova)
++{
++	u32 dte = sun50i_domain->dt[sun50i_iova_get_dte_index(iova)];
++
++	if (!sun50i_dte_is_pt_valid(dte))
++		return NULL;
++
++	return (u32 *)phys_to_virt(sun50i_dte_get_pt_address(dte)) +
++	       sun50i_iova_get_pte_index(iova);
++}
++
++/* Put a guard entry at @iova unless something is mapped there. */
++static void sun50i_iommu_guard(struct sun50i_iommu_domain *sun50i_domain,
++			       dma_addr_t iova, gfp_t gfp)
++{
++	u32 *page_table, *pte_addr;
++
++	if (iova > sun50i_domain->domain.geometry.aperture_end)
++		return;
++
++	/* without its page table only this prefetch walk fails, as before */
++	page_table = sun50i_dte_get_page_table(sun50i_domain, iova, gfp);
++	if (IS_ERR(page_table))
++		return;
++
++	pte_addr = &page_table[sun50i_iova_get_pte_index(iova)];
++	if (sun50i_pte_is_page_valid(*pte_addr))
++		return;
++
++	*pte_addr = sun50i_mk_guard_pte(sun50i_domain->iommu);
++	sun50i_table_flush(sun50i_domain, pte_addr, 1);
++}
++
+ static int sun50i_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 			    phys_addr_t paddr, size_t size, size_t count,
+ 			    int prot, gfp_t gfp, size_t *mapped)
+@@ -659,7 +721,7 @@
+ 	pte_index = sun50i_iova_get_pte_index(iova);
+ 	for (i = 0; i < pages; i++) {
+ 		pte_addr = &page_table[pte_index + i];
+-		if (unlikely(sun50i_pte_is_page_valid(*pte_addr))) {
++		if (unlikely(sun50i_pte_is_mapping(sun50i_domain, *pte_addr))) {
+ 			phys_addr_t page_phys = sun50i_pte_get_page_address(*pte_addr);
+ 
+ 			dev_err(iommu->dev,
+@@ -675,6 +737,8 @@
+ 	sun50i_table_flush(sun50i_domain, &page_table[pte_index], pages);
+ 	*mapped = size;
+ 
++	sun50i_iommu_guard(sun50i_domain, iova + size, gfp);
++
+ out:
+ 	return ret;
+ }
+@@ -685,7 +749,7 @@
+ 	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
+ 	phys_addr_t pt_phys;
+ 	u32 dte, pages, i;
+-	u32 *pte_addr;
++	u32 *pte_addr, *guard_addr;
+ 
+ 	pages = size / SPAGE_SIZE;
+ 
+@@ -697,12 +761,31 @@
+ 	pte_addr = (u32 *)phys_to_virt(pt_phys) + sun50i_iova_get_pte_index(iova);
+ 
+ 	for (i = 0; i < pages; i++)
+-		if (!sun50i_pte_is_page_valid(pte_addr[i]))
++		if (!sun50i_pte_is_mapping(sun50i_domain, pte_addr[i]))
+ 			return 0;
+ 
+ 	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
+ 	sun50i_table_flush(sun50i_domain, pte_addr, pages);
+ 
++	/* the guard of these pages goes with them */
++	if (iova + size <= sun50i_domain->domain.geometry.aperture_end) {
++		guard_addr = sun50i_iommu_get_pte(sun50i_domain, iova + size);
++		if (guard_addr && sun50i_pte_is_page_valid(*guard_addr) &&
++		    !sun50i_pte_is_mapping(sun50i_domain, *guard_addr)) {
++			*guard_addr = 0;
++			sun50i_table_flush(sun50i_domain, guard_addr, 1);
++		}
++	}
++
++	/* and a mapping that ends where they began gets its guard here */
++	if (iova) {
++		guard_addr = sun50i_iommu_get_pte(sun50i_domain,
++						  iova - SPAGE_SIZE);
++		if (guard_addr &&
++		    sun50i_pte_is_mapping(sun50i_domain, *guard_addr))
++			sun50i_iommu_guard(sun50i_domain, iova, GFP_ATOMIC);
++	}
++
+ 	return size;
+ }
+ 
+@@ -721,7 +804,7 @@
+ 	pt_phys = sun50i_dte_get_pt_address(dte);
+ 	page_table = (u32 *)phys_to_virt(pt_phys);
+ 	pte = page_table[sun50i_iova_get_pte_index(iova)];
+-	if (!sun50i_pte_is_page_valid(pte))
++	if (!sun50i_pte_is_mapping(sun50i_domain, pte))
+ 		return 0;
+ 
+ 	return sun50i_pte_get_page_address(pte) +
+@@ -1085,6 +1168,7 @@
+ static int sun50i_iommu_probe(struct platform_device *pdev)
+ {
+ 	struct sun50i_iommu *iommu;
++	unsigned long guard;
+ 	int ret, irq;
+ 
+ 	iommu = devm_kzalloc(&pdev->dev, sizeof(*iommu), GFP_KERNEL);
+@@ -1103,6 +1187,14 @@
+ 	if (!iommu->pt_pool)
+ 		return -ENOMEM;
+ 
++	guard = devm_get_free_pages(&pdev->dev,
++				    GFP_KERNEL | GFP_DMA32 | __GFP_ZERO, 0);
++	if (!guard) {
++		ret = -ENOMEM;
++		goto err_free_cache;
++	}
++	iommu->guard_page = virt_to_phys((void *)guard);
++
+ 	iommu->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(iommu->base)) {
+ 		ret = PTR_ERR(iommu->base);
