@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 19:00:00 +0000
+Subject: media: cedrus: h264 enc: give the source buffer 16 more lines
+
+For the H616/H618 encoder by Klebiano, a port of Bootlin's cedrus H.264
+encoder (Paul Kocialkowski).
+
+The input stage reads past the end of the chroma plane. A picture that
+fills its last page, like 1376x768 (387 pages), faults on the page after
+the source buffer with an IOMMU and the encode times out; seen on an
+H616 with another port of the same Bootlin code. 1280x720 and 1920x1088
+have room left in their last page.
+
+Add 16 lines of the stride to the sizeimage of the source format.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+index 111111111111..222222222222 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+@@ -1816,6 +1816,13 @@ irqreturn_t cedrus_enc_irq(struct cedrus_ctx *ctx)
+ /* The PARA1 stride field holds 4 bits of macroblocks / 48. */
+ #define CEDRUS_ENC_MAX_BYTESPERLINE	(15 * 48 * 16)
+ 
++/*
++ * The input stage reads past the end of the chroma plane: a picture which
++ * fills its last page (1376x768) faults with an IOMMU. How far the read
++ * goes is not documented; 16 more lines cover every size seen.
++ */
++#define CEDRUS_ENC_SRC_TAIL_LINES	16
++
+ static void cedrus_enc_prepare_src_fmt(struct v4l2_pix_format *pix)
+ {
+ 	unsigned int width = pix->width;
+@@ -1834,7 +1841,8 @@ static void cedrus_enc_prepare_src_fmt(struct v4l2_pix_format *pix)
+ 	pix->width = width;
+ 	pix->height = height;
+ 	pix->bytesperline = bytesperline;
+-	pix->sizeimage = bytesperline * height * 3 / 2;
++	pix->sizeimage = bytesperline *
++			 (height * 3 / 2 + CEDRUS_ENC_SRC_TAIL_LINES);
+ 	pix->field = V4L2_FIELD_NONE;
+ }
+ 
+-- 
+Armbian
+
