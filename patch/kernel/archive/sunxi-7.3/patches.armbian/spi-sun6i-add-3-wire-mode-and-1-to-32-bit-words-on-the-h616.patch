@@ -26,7 +26,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
 --- a/drivers/spi/spi-sun6i.c
 +++ b/drivers/spi/spi-sun6i.c
-@@ -8,6 +8,7 @@
+@@ -8,17 +8,20 @@
   */
  
  #include <linux/bitfield.h>
@@ -34,7 +34,12 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #include <linux/clk.h>
  #include <linux/delay.h>
  #include <linux/device.h>
-@@ -19,6 +20,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
  #include <linux/pm_runtime.h>
  #include <linux/reset.h>
  #include <linux/dmaengine.h>
@@ -42,7 +47,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  #include <linux/spi/spi.h>
  
-@@ -91,6 +93,27 @@
+@@ -91,6 +94,27 @@
  #define SUN6I_BURST_CTL_CNT_DRM			BIT(28)
  #define SUN6I_BURST_CTL_CNT_QUAD_EN		BIT(29)
  
@@ -70,7 +75,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #define SUN6I_TXDATA_REG		0x200
  #define SUN6I_RXDATA_REG		0x300
  
-@@ -99,6 +122,8 @@
+@@ -99,6 +123,8 @@
  	bool			has_clk_ctl;
  	/* TCR SDM/SDC sample-mode bits exist and must follow the bus clock */
  	bool			has_sample_mode;
@@ -79,20 +84,18 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	u32			mode_bits;
  };
  
-@@ -123,6 +148,12 @@
+@@ -123,6 +149,10 @@
  	unsigned int		rx_left;
  	bool			target_aborted;
  	bool			target_error;
 +
-+	/* Bit-aligned transfer in progress: frame length, bytes per word */
++	/* Bit-aligned transfer in progress, its BATC value */
++	bool			bit_xfer;
 +	u32			batc;
-+	u8			bit_len;
-+	u8			bit_bytes;
-+	bool			lsb_first;
  };
  
  static inline u32 sun6i_spi_read(struct sun6i_spi *sspi, u32 reg)
-@@ -238,6 +269,21 @@
+@@ -238,6 +268,21 @@
  		reg &= ~SUN6I_TFR_CTL_CS_LEVEL;
  
  	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
@@ -114,7 +117,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static size_t sun6i_spi_max_transfer_size(struct spi_device *spi)
-@@ -443,6 +489,174 @@
+@@ -443,6 +488,174 @@
  	return 0;
  }
  
@@ -124,66 +127,44 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	return tfr->bits_per_word != 8 || (spi->mode & SPI_3WIRE);
 +}
 +
-+static u32 sun6i_spi_bit_order(struct sun6i_spi *sspi, u32 word)
++static u32 sun6i_spi_bit_order(struct spi_device *spi, unsigned int bits,
++			       u32 word)
 +{
-+	word &= GENMASK(sspi->bit_len - 1, 0);
++	word &= GENMASK(bits - 1, 0);
 +
 +	/* TBR and RBR hold the frame LSB first */
-+	if (!sspi->lsb_first)
-+		word = bitrev32(word) >> (32 - sspi->bit_len);
++	if (!(spi->mode & SPI_LSB_FIRST))
++		word = bitrev32(word) >> (32 - bits);
 +
 +	return word;
 +}
 +
-+static void sun6i_spi_bit_start(struct sun6i_spi *sspi)
-+{
-+	u32 word = 0;
-+
-+	if (!sspi->rx_buf) {
-+		if (sspi->tx_buf) {
-+			if (sspi->bit_bytes == 1)
-+				word = *sspi->tx_buf;
-+			else if (sspi->bit_bytes == 2)
-+				word = get_unaligned((const u16 *)sspi->tx_buf);
-+			else
-+				word = get_unaligned((const u32 *)sspi->tx_buf);
-+			sspi->tx_buf += sspi->bit_bytes;
-+		}
-+		sun6i_spi_write(sspi, SUN6I_TBR_REG,
-+				sun6i_spi_bit_order(sspi, word));
-+	}
-+
-+	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TCE);
-+}
-+
 +static irqreturn_t sun6i_spi_bit_handler(struct sun6i_spi *sspi)
 +{
-+	u32 word;
-+
 +	if (!(sun6i_spi_read(sspi, SUN6I_BATC_REG) & SUN6I_BATC_TBC))
 +		return IRQ_NONE;
 +
 +	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TBC);
-+
-+	if (sspi->rx_buf) {
-+		word = sun6i_spi_bit_order(sspi,
-+					   sun6i_spi_read(sspi, SUN6I_RBR_REG));
-+		if (sspi->bit_bytes == 1)
-+			*sspi->rx_buf = word;
-+		else if (sspi->bit_bytes == 2)
-+			put_unaligned((u16)word, (u16 *)sspi->rx_buf);
-+		else
-+			put_unaligned(word, (u32 *)sspi->rx_buf);
-+		sspi->rx_buf += sspi->bit_bytes;
-+	}
-+
-+	sspi->len -= sspi->bit_bytes;
-+	if (sspi->len > 0)
-+		sun6i_spi_bit_start(sspi);
-+	else
-+		complete(&sspi->done);
++	complete(&sspi->done);
 +
 +	return IRQ_HANDLED;
++}
++
++/* Send or receive one frame; it is over when TCE has cleared itself */
++static int sun6i_spi_bit_frame(struct sun6i_spi *sspi, unsigned int timeout_ms)
++{
++	u32 reg;
++
++	reinit_completion(&sspi->done);
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TCE);
++
++	if (!wait_for_completion_timeout(&sspi->done,
++					 msecs_to_jiffies(timeout_ms)))
++		return -ETIMEDOUT;
++
++	return readl_poll_timeout(sspi->base_addr + SUN6I_BATC_REG, reg,
++				  !(reg & SUN6I_BATC_TCE), 10,
++				  timeout_ms * USEC_PER_MSEC);
 +}
 +
 +/*
@@ -198,11 +179,13 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +				      struct spi_transfer *tfr)
 +{
 +	struct sun6i_spi *sspi = spi_controller_get_devdata(host);
-+	unsigned long mclk_rate, time_left;
-+	unsigned int div, tx_time;
++	unsigned int bits = tfr->bits_per_word;
++	unsigned int bytes = spi_bpw_to_bytes(bits);
++	unsigned int div, tx_time, done;
++	unsigned long mclk_rate;
 +	bool cs_level;
 +	int ret = 0;
-+	u32 reg;
++	u32 reg, word;
 +
 +	if ((tfr->tx_buf && tfr->rx_buf) ||
 +	    (spi->mode & (SPI_CPOL | SPI_CPHA)) ||
@@ -226,13 +209,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		return -EINVAL;
 +	tfr->effective_speed_hz = mclk_rate / (2 * div);
 +
-+	reinit_completion(&sspi->done);
-+	sspi->tx_buf = tfr->tx_buf;
-+	sspi->rx_buf = tfr->rx_buf;
-+	sspi->len = tfr->len;
-+	sspi->bit_bytes = spi_bpw_to_bytes(tfr->bits_per_word);
-+	sspi->lsb_first = spi->mode & SPI_LSB_FIRST;
-+
 +	reg = sun6i_spi_read(sspi, SUN6I_TFR_CTL_REG);
 +	cs_level = reg & SUN6I_TFR_CTL_CS_LEVEL;
 +	reg &= ~(SUN6I_TFR_CTL_CPOL | SUN6I_TFR_CTL_CPHA);
@@ -253,35 +229,62 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +			  SUN6I_BATC_WMS_3WIRE : SUN6I_BATC_WMS_STD);
 +	reg |= SUN6I_BATC_TBC_INT_EN;
 +	if (tfr->rx_buf)
-+		reg |= FIELD_PREP(SUN6I_BATC_RX_LEN_MASK, tfr->bits_per_word);
++		reg |= FIELD_PREP(SUN6I_BATC_RX_LEN_MASK, bits);
 +	else
-+		reg |= FIELD_PREP(SUN6I_BATC_TX_LEN_MASK, tfr->bits_per_word);
++		reg |= FIELD_PREP(SUN6I_BATC_TX_LEN_MASK, bits);
 +	/* Sample on the standard edge up to 24 MHz, as in byte mode */
 +	if (tfr->effective_speed_hz <= 24000000)
 +		reg |= SUN6I_BATC_MSMS;
 +	sspi->batc = reg;
++	sspi->bit_xfer = true;
 +
 +	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
 +	sun6i_spi_write(sspi, SUN6I_BA_CCR_REG, div - 1);
 +
-+	sspi->bit_len = tfr->bits_per_word;
-+	sun6i_spi_bit_start(sspi);
-+
 +	tx_time = spi_controller_xfer_timeout(host, tfr);
-+	time_left = wait_for_completion_timeout(&sspi->done,
-+						msecs_to_jiffies(tx_time));
++	for (done = 0; done < tfr->len; done += bytes) {
++		if (!tfr->rx_buf) {
++			const void *tx = tfr->tx_buf + done;
++
++			if (!tfr->tx_buf)
++				word = 0;
++			else if (bytes == 1)
++				word = *(const u8 *)tx;
++			else if (bytes == 2)
++				word = get_unaligned((const u16 *)tx);
++			else
++				word = get_unaligned((const u32 *)tx);
++			sun6i_spi_write(sspi, SUN6I_TBR_REG,
++					sun6i_spi_bit_order(spi, bits, word));
++		}
++
++		ret = sun6i_spi_bit_frame(sspi, tx_time);
++		if (ret)
++			break;
++
++		if (tfr->rx_buf) {
++			void *rx = tfr->rx_buf + done;
++
++			word = sun6i_spi_read(sspi, SUN6I_RBR_REG);
++			word = sun6i_spi_bit_order(spi, bits, word);
++			if (bytes == 1)
++				*(u8 *)rx = word;
++			else if (bytes == 2)
++				put_unaligned((u16)word, (u16 *)rx);
++			else
++				put_unaligned(word, (u32 *)rx);
++		}
++	}
 +
 +	reg = sspi->batc & ~SUN6I_BATC_TBC_INT_EN;
 +	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
-+	sspi->bit_len = 0;
++	sspi->bit_xfer = false;
 +
-+	if (!time_left) {
++	if (ret == -ETIMEDOUT)
 +		dev_warn(&host->dev,
 +			 "%s: timeout transferring %u bytes of %u-bit words@%iHz",
 +			 dev_name(&spi->dev), tfr->len, tfr->bits_per_word,
 +			 tfr->speed_hz);
-+		ret = -ETIMEDOUT;
-+	}
 +
 +	return ret;
 +}
@@ -289,7 +292,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int sun6i_spi_transfer_one(struct spi_controller *host,
  				  struct spi_device *spi,
  				  struct spi_transfer *tfr)
-@@ -463,6 +677,18 @@
+@@ -463,6 +676,18 @@
  	if (tfr->len > SUN6I_MAX_XFER_SIZE)
  		return -EINVAL;
  
@@ -308,17 +311,17 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	reinit_completion(&sspi->done);
  	reinit_completion(&sspi->dma_rx_done);
  	sspi->tx_buf = tfr->tx_buf;
-@@ -761,6 +987,9 @@
+@@ -761,6 +986,9 @@
  	if (spi_controller_is_target(sspi->host))
  		return sun6i_spi_target_handler(sspi, status);
  
-+	if (sspi->bit_len)
++	if (sspi->bit_xfer)
 +		return sun6i_spi_bit_handler(sspi);
 +
  	/* Transfer complete */
  	if (status & SUN6I_INT_CTL_TC) {
  		sun6i_spi_write(sspi, SUN6I_INT_STA_REG, SUN6I_INT_CTL_TC);
-@@ -855,7 +1084,8 @@
+@@ -855,7 +1083,8 @@
  	 * the fifo length we can just fill the fifo and wait for a single
  	 * irq, so don't bother setting up dma
  	 */
@@ -328,7 +331,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int sun6i_spi_probe(struct platform_device *pdev)
-@@ -910,7 +1140,10 @@
+@@ -910,7 +1139,10 @@
  		host->target_abort = sun6i_spi_target_abort;
  	else
  		host->mode_bits |= sspi->cfg->mode_bits;
@@ -340,7 +343,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	host->auto_runtime_pm = true;
  	host->max_transfer_size = sun6i_spi_max_transfer_size;
  
-@@ -1025,7 +1258,8 @@
+@@ -1025,7 +1257,8 @@
  	.fifo_depth	= SUN8I_FIFO_DEPTH,
  	.has_clk_ctl	= true,
  	.has_sample_mode = true,
