@@ -1,34 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Tue, 10 Nov 2026 05:06:50 +0000
-Subject: i2c: slave-eeprom: add an OF match table for module autoload
+Date: Fri, 4 Dec 2026 11:03:56 +0000
+Subject: [PATCH] i2c: slave-eeprom: Add an OF match table for module autoload
 
-A backend instantiated from the device tree (compatible "slave-24c02",
-reg = <(0x64 | I2C_OWN_SLAVE_ADDRESS)>) gets an i2c client, but the
-uevent of a client with an of_node carries an of: modalias
-(of:N...Cslave-24c02). The module only declares i2c: aliases, so udev
-never loads it and the client stays unbound: there is no slave-eeprom
-file and no target is registered, with nothing in the log. Only the
-sysfs new_device path (i2c: modalias) or a manual modprobe works.
+A backend instantiated from the device tree gets an i2c client whose
+uevent carries an of: modalias. The module only declares i2c: aliases,
+so udev never loads it and the client stays unbound.
 
-Declare the same names as an OF table and export it, so the module
-autoloads for DT and overlay clients. Nodes that bind today keep binding
-with the same size and flags.
+Add an OF table with the compatibles of the binding and honour its
+read-only property. A client matched through this table has no i2c id,
+so take the size and flags from i2c_get_match_data(). The i2c ids are
+unchanged.
 
-With an OF table the driver also matches a node that lists one of these
-names as a fallback compatible. Such a client is named after its first
-compatible and has no i2c id, so give the OF entries the same data as
-the i2c ids and read it with i2c_get_match_data().
-
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/i2c/i2c-slave-eeprom.c | 41 +++++++++++++++++++++++++++++++----
- 1 file changed, 37 insertions(+), 4 deletions(-)
+ drivers/i2c/i2c-slave-eeprom.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
 
+diff --git a/drivers/i2c/i2c-slave-eeprom.c b/drivers/i2c/i2c-slave-eeprom.c
+index 226d722af662..2e5dbb5aed9d 100644
 --- a/drivers/i2c/i2c-slave-eeprom.c
 +++ b/drivers/i2c/i2c-slave-eeprom.c
-@@ -142,11 +142,11 @@
+@@ -142,11 +142,11 @@ static int i2c_slave_init_eeprom_data(struct eeprom_data *eeprom, struct i2c_cli
  
  static int i2c_slave_eeprom_probe(struct i2c_client *client)
  {
@@ -43,47 +36,32 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  	eeprom = devm_kzalloc(&client->dev, sizeof(struct eeprom_data) + size, GFP_KERNEL);
  	if (!eeprom)
-@@ -154,7 +154,7 @@
+@@ -154,7 +154,8 @@ static int i2c_slave_eeprom_probe(struct i2c_client *client)
  
  	eeprom->num_address_bytes = flag_addr16 ? 2 : 1;
  	eeprom->address_mask = size - 1;
 -	eeprom->read_only = FIELD_GET(I2C_SLAVE_FLAG_RO, id->driver_data);
-+	eeprom->read_only = FIELD_GET(I2C_SLAVE_FLAG_RO, data);
++	eeprom->read_only = FIELD_GET(I2C_SLAVE_FLAG_RO, data) ||
++			    device_property_read_bool(&client->dev, "read-only");
  	spin_lock_init(&eeprom->buffer_lock);
  	i2c_set_clientdata(client, eeprom);
  
-@@ -203,9 +203,42 @@
+@@ -203,9 +204,26 @@ static const struct i2c_device_id i2c_slave_eeprom_id[] = {
  };
  MODULE_DEVICE_TABLE(i2c, i2c_slave_eeprom_id);
  
-+/*
-+ * A backend instantiated from the device tree, with the I2C id as
-+ * compatible and I2C_OWN_SLAVE_ADDRESS in reg, announces an of: modalias.
-+ * List the same names here so that the module autoloads for it. They carry
-+ * the same data as the I2C ids: a node that matches through a fallback
-+ * compatible has no I2C id, because the client is named after the first
-+ * compatible.
-+ */
 +#define I2C_SLAVE_OF_DATA(_len, _flags) \
 +	((void *)(unsigned long)I2C_SLAVE_DEVICE_MAGIC(_len, _flags))
 +
 +static const struct of_device_id i2c_slave_eeprom_of_match[] = {
-+	{ .compatible = "slave-24c02",
++	{ .compatible = "linux,target-24c02",
 +	  .data = I2C_SLAVE_OF_DATA(2048 / 8, 0) },
-+	{ .compatible = "slave-24c02ro",
-+	  .data = I2C_SLAVE_OF_DATA(2048 / 8, I2C_SLAVE_FLAG_RO) },
-+	{ .compatible = "slave-24c32",
++	{ .compatible = "linux,target-24c32",
 +	  .data = I2C_SLAVE_OF_DATA(32768 / 8, I2C_SLAVE_FLAG_ADDR16) },
-+	{ .compatible = "slave-24c32ro",
-+	  .data = I2C_SLAVE_OF_DATA(32768 / 8, I2C_SLAVE_FLAG_ADDR16 | I2C_SLAVE_FLAG_RO) },
-+	{ .compatible = "slave-24c64",
++	{ .compatible = "linux,target-24c64",
 +	  .data = I2C_SLAVE_OF_DATA(65536 / 8, I2C_SLAVE_FLAG_ADDR16) },
-+	{ .compatible = "slave-24c64ro",
-+	  .data = I2C_SLAVE_OF_DATA(65536 / 8, I2C_SLAVE_FLAG_ADDR16 | I2C_SLAVE_FLAG_RO) },
-+	{ .compatible = "slave-24c512",
++	{ .compatible = "linux,target-24c512",
 +	  .data = I2C_SLAVE_OF_DATA(524288 / 8, I2C_SLAVE_FLAG_ADDR16) },
-+	{ .compatible = "slave-24c512ro",
-+	  .data = I2C_SLAVE_OF_DATA(524288 / 8, I2C_SLAVE_FLAG_ADDR16 | I2C_SLAVE_FLAG_RO) },
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(of, i2c_slave_eeprom_of_match);
@@ -95,6 +73,3 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	},
  	.probe = i2c_slave_eeprom_probe,
  	.remove = i2c_slave_eeprom_remove,
--- 
-2.43.0
-
