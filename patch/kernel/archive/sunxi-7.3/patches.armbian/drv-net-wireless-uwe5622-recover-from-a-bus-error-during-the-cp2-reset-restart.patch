@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 20:00:00 +0000
+Subject: wireless: uwe5622: recover from a bus error during the CP2 reset restart
+
+A second SDIO error while the restart after a CP2 reset loads the
+firmware sets the card dump flag again, and every later start_marlin()
+is refused until reboot.
+
+Clear the flag when a failed power-up has powered the chip down, stop
+the download work first, return the failure from start_marlin(), and
+try the Bluetooth restart and the WLAN probe a second time.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ tty-sdio/rfkill.c             |  2 ++
+ unisocwcn/platform/wcn_boot.c |  5 ++++-
+ unisocwifi/wl_core.c          | 11 ++++++++---
+ 3 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c b/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c
++++ b/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c
+@@ -100,6 +100,8 @@ int rfkill_bluetooth_restart(void)
+ 	mutex_lock(&bt_power_lock);
+ 	if (bt_powered) {
+ 		ret = bluetooth_power_on();
++		if (ret)
++			ret = bluetooth_power_on();
+ 		if (ret)
+ 			bt_powered = false;
+ 		else
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+@@ -3835,6 +3835,7 @@ static int marlin_set_power(int subsys, int val)
+ 	return 0;
+ 
+ out:
++	cancel_work_sync(&marlin_dev->download_wq);
+ 	sprdwcn_bus_runtime_put();
+ #ifdef CONFIG_MEM_PD
+ 	mem_pd_poweroff_deinit();
+@@ -3845,6 +3846,7 @@ out:
+ 	marlin_analog_power_enable(false);
+ 	chip_reset_release(0);
+ 	marlin_dev->power_state = 0;
++	sprdwcn_bus_set_carddump_status(false);
+ 	WCN_DEBUG("mutex_unlock\n");
+ 	mutex_unlock(&marlin_dev->power_lock);
+ 
+@@ -4038,7 +4040,8 @@ int start_marlin(u32 subsys)
+ 			/* not need write cali */
+ 			marlin_dev->wifi_need_download_ini_flag = 2;
+ 	}
+-	marlin_set_power(subsys, true);
++	if (marlin_set_power(subsys, true))
++		return -1;
+ 
+ #ifdef CONFIG_MEM_PD
+ 	return mem_pd_mgr(subsys, true);
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c b/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
+@@ -570,14 +570,19 @@ static int wifi_exception_event(void)
+ }
+ 
+ /* The reset tore the interface down; a new probe sets it up on the restarted chip. */
+-static void sprdwl_reprobe(struct work_struct *work)
++static bool sprdwl_reprobe_once(void)
+ {
+ 	/* device_reprobe() does not report a failed probe. device_is_bound() is exported since Linux 6.12. */
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+-	if (device_reprobe(sprdwl_dev) || !device_is_bound(sprdwl_dev))
++	return !device_reprobe(sprdwl_dev) && device_is_bound(sprdwl_dev);
+ #else
+-	if (device_reprobe(sprdwl_dev) || !sprdwl_dev->driver)
++	return !device_reprobe(sprdwl_dev) && sprdwl_dev->driver;
+ #endif
++}
++
++static void sprdwl_reprobe(struct work_struct *work)
++{
++	if (!sprdwl_reprobe_once() && !sprdwl_reprobe_once())
+ 		wl_err("cp2 reset: probing again failed\n");
+ }
+ 
+-- 
+Armbian
+
