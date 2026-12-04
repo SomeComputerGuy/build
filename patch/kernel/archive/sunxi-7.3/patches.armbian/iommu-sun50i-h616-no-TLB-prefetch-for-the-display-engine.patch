@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 20:30:00 +0000
+Subject: iommu: sun50i: H616: no TLB prefetch for the display engine
+
+Allwinner's driver for the H616 (sunxi-iommu.c, CONFIG_ARCH_SUN50IW9)
+writes 0 to the TLB prefetch register: no prefetch for any master. With
+prefetch on for master 0, the display engine, captures of the DE33
+write-back unit at 1024x768 on an idle board often end with a FIFO
+overflow: 13 of 20 first captures after a mode set, 3 of 20 with it off.
+The IOMMU's own statistics of those frames are the same either way
+(about 1000 micro TLB misses, the same total and largest latency of
+master 0), so what the prefetcher disturbs is not known, and a few
+overflows remain without it.
+
+Turn the prefetcher off for master 0 only. The other masters keep it.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -1167,10 +1167,13 @@
+ 	.masters = GENMASK(5, 0),
+ };
+ 
+-/* The H616 IOMMU has a seventh master, G2D (UM 3.12.2, table 3-8). */
++/*
++ * The H616 IOMMU has a seventh master, G2D (UM 3.12.2, table 3-8).
++ * No prefetch for master 0, the display engine, as in Allwinner's driver
++ * for this SoC: with it the DE33 write-back unit loses more captures.
++ */
+ static const struct sun50i_iommu_variant sun50i_h616_variant = {
+-	.tlb_prefetch = IOMMU_TLB_PREFETCH_MASTER_ENABLE(0) |
+-			IOMMU_TLB_PREFETCH_MASTER_ENABLE(1) |
++	.tlb_prefetch = IOMMU_TLB_PREFETCH_MASTER_ENABLE(1) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(2) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(3) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(4) |
+-- 
+Armbian
