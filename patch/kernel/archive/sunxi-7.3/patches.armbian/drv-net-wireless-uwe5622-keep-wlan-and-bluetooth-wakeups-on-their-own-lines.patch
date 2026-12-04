@@ -1,25 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 4 Dec 2026 13:00:00 +0000
-Subject: wireless: uwe5622: stop the spurious Bluetooth wake after suspend
+Subject: wireless: uwe5622: keep WLAN and Bluetooth wakeups on their own lines
 
-With the wake lines armed, every suspend ended after about a second
-through BT_WAKE_HOST, also with no traffic for the host. The suspend
-hook puts the controller into the vendor WoBLE mode, in which it wakes
-the host on its own; its wake list would come from an Android
-bt_config.conf and is never sent, and the Bluetooth stack has already
-set up the events that may wake (event filter, scan, accept list).
+With both wake lines armed, every suspend of an associated station
+ended after about a second through BT_WAKE_HOST, with no traffic for
+the host. On Allwinner boards the firmware was told that either kind of
+packet may use either line.
 
-Leave WoBLE off in suspend unless the new "woble" parameter asks for
-it. Arm BT_WAKE_HOST only for a wakeup-enabled tty and WL_WAKE_HOST only
-for a wakeup-enabled SDIO function, and tell the firmware to keep the
-two lines apart, as the Rockchip and Amlogic builds do, so that WLAN
-packets raise WL_WAKE_HOST and the wakeup is counted on the right
-device.
+Tell the firmware to keep the two lines apart, as the Rockchip and
+Amlogic builds do, so that WLAN packets raise WL_WAKE_HOST and the
+wakeup is counted on the right device. Arm BT_WAKE_HOST only for a
+wakeup-enabled tty and WL_WAKE_HOST only for a wakeup-enabled SDIO
+function.
 
 Keep the two interrupts enabled and switch only their wakeup setting:
 an edge latched while they were disabled was delivered as a wakeup
 event when the first suspend enabled them.
+
+The controller is still put into the vendor WoBLE mode for the suspend;
+the new "woble" parameter can leave it out.
 
 Upstream: to be submitted to https://github.com/armbian/uwe5622
 Assisted-by: LLM
@@ -66,10 +66,10 @@ index 111111111111..222222222222 100644
  
  mtty_bt_wake_t bt_wake_dev_db[MAX_WAKE_DEVICE_MAX_NUM];
  
-+static bool woble;
++static bool woble = true;
 +module_param(woble, bool, 0644);
 +MODULE_PARM_DESC(woble,
-+	"Let the controller wake a suspended host on its own (vendor WoBLE mode) instead of on the events the Bluetooth stack left enabled");
++	"Put the controller into the vendor WoBLE mode while the host is suspended (default Y)");
 +
  int woble_init(void)
  {
