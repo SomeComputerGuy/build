@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:00:00 +0000
+Subject: spi: sun6i: Add 3-wire mode and 1 to 32-bit words on the H616
+
+The H616 controller has a bit-aligned transfer mode (user manual v1.0,
+9.3.3.6 and 9.3.6.12-9.3.6.15): frames of 1 to 32 bits through the TBR
+and RBR registers, on MOSI/MISO or on one bidirectional data line. Use
+it for SPI_3WIRE devices and for words other than 8 bits. Such a
+transfer is half duplex, SPI mode 0, interrupt driven without FIFO or
+DMA. 8-bit 4-wire transfers are unchanged.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -1165,6 +1165,7 @@
+ 	tristate "Allwinner A31 SPI controller"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
+ 	depends on RESET_CONTROLLER
++	select BITREVERSE
+ 	help
+ 	  This enables using the SPI controller on the Allwinner A31 SoCs.
+ 
+--- a/drivers/spi/spi-sun6i.c
++++ b/drivers/spi/spi-sun6i.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/bitrev.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+@@ -19,6 +20,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ #include <linux/dmaengine.h>
++#include <linux/unaligned.h>
+ 
+ #include <linux/spi/spi.h>
+ 
+@@ -91,6 +93,27 @@
+ #define SUN6I_BURST_CTL_CNT_DRM			BIT(28)
+ #define SUN6I_BURST_CTL_CNT_QUAD_EN		BIT(29)
+ 
++#define SUN6I_BATC_REG			0x40
++#define SUN6I_BATC_WMS_MASK			GENMASK(1, 0)
++#define SUN6I_BATC_WMS_3WIRE			2
++#define SUN6I_BATC_WMS_STD			3
++#define SUN6I_BATC_SS_SEL_MASK			GENMASK(3, 2)
++#define SUN6I_BATC_SPOL				BIT(5)
++#define SUN6I_BATC_SS_OWNER			BIT(6)
++#define SUN6I_BATC_SS_LEVEL			BIT(7)
++#define SUN6I_BATC_TX_LEN_MASK			GENMASK(13, 8)
++#define SUN6I_BATC_RX_LEN_MASK			GENMASK(21, 16)
++#define SUN6I_BATC_TBC_INT_EN			BIT(24)
++#define SUN6I_BATC_TBC				BIT(25)
++#define SUN6I_BATC_MSMS				BIT(30)
++#define SUN6I_BATC_TCE				BIT(31)
++
++#define SUN6I_BA_CCR_REG		0x44
++#define SUN6I_BA_CCR_MAX_DIV			256
++
++#define SUN6I_TBR_REG			0x48
++#define SUN6I_RBR_REG			0x4c
++
+ #define SUN6I_TXDATA_REG		0x200
+ #define SUN6I_RXDATA_REG		0x300
+ 
+@@ -99,6 +122,8 @@
+ 	bool			has_clk_ctl;
+ 	/* TCR SDM/SDC sample-mode bits exist and must follow the bus clock */
+ 	bool			has_sample_mode;
++	/* Bit-aligned transfer registers (BATC, BA_CCR, TBR, RBR) exist */
++	bool			has_bit_mode;
+ 	u32			mode_bits;
+ };
+ 
+@@ -123,6 +148,12 @@
+ 	unsigned int		rx_left;
+ 	bool			target_aborted;
+ 	bool			target_error;
++
++	/* Bit-aligned transfer in progress: frame length, bytes per word */
++	u32			batc;
++	u8			bit_len;
++	u8			bit_bytes;
++	bool			lsb_first;
+ };
+ 
+ static inline u32 sun6i_spi_read(struct sun6i_spi *sspi, u32 reg)
+@@ -238,6 +269,19 @@
+ 		reg &= ~SUN6I_TFR_CTL_CS_LEVEL;
+ 
+ 	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
++
++	if (!sspi->cfg->has_bit_mode)
++		return;
++
++	/* Bit-aligned transfers take the chip select from BATC */
++	reg = sun6i_spi_read(sspi, SUN6I_BATC_REG);
++	reg &= ~(SUN6I_BATC_TCE | SUN6I_BATC_TBC | SUN6I_BATC_SS_SEL_MASK |
++		 SUN6I_BATC_SS_LEVEL);
++	reg |= SUN6I_BATC_SS_OWNER |
++	       FIELD_PREP(SUN6I_BATC_SS_SEL_MASK, spi_get_chipselect(spi, 0));
++	if (enable)
++		reg |= SUN6I_BATC_SS_LEVEL;
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg);
+ }
+ 
+ static size_t sun6i_spi_max_transfer_size(struct spi_device *spi)
+@@ -443,6 +487,169 @@
+ 	return 0;
+ }
+ 
++static bool sun6i_spi_is_bit_xfer(struct spi_device *spi,
++				  struct spi_transfer *tfr)
++{
++	return tfr->bits_per_word != 8 || (spi->mode & SPI_3WIRE);
++}
++
++static u32 sun6i_spi_bit_order(struct sun6i_spi *sspi, u32 word)
++{
++	word &= GENMASK(sspi->bit_len - 1, 0);
++
++	/* TBR and RBR hold the frame LSB first */
++	if (!sspi->lsb_first)
++		word = bitrev32(word) >> (32 - sspi->bit_len);
++
++	return word;
++}
++
++static void sun6i_spi_bit_start(struct sun6i_spi *sspi)
++{
++	u32 word = 0;
++
++	if (!sspi->rx_buf) {
++		if (sspi->tx_buf) {
++			if (sspi->bit_bytes == 1)
++				word = *sspi->tx_buf;
++			else if (sspi->bit_bytes == 2)
++				word = get_unaligned((const u16 *)sspi->tx_buf);
++			else
++				word = get_unaligned((const u32 *)sspi->tx_buf);
++			sspi->tx_buf += sspi->bit_bytes;
++		}
++		sun6i_spi_write(sspi, SUN6I_TBR_REG,
++				sun6i_spi_bit_order(sspi, word));
++	}
++
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TCE);
++}
++
++static irqreturn_t sun6i_spi_bit_handler(struct sun6i_spi *sspi)
++{
++	u32 word;
++
++	if (!(sun6i_spi_read(sspi, SUN6I_BATC_REG) & SUN6I_BATC_TBC))
++		return IRQ_NONE;
++
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, sspi->batc | SUN6I_BATC_TBC);
++
++	if (sspi->rx_buf) {
++		word = sun6i_spi_bit_order(sspi,
++					   sun6i_spi_read(sspi, SUN6I_RBR_REG));
++		if (sspi->bit_bytes == 1)
++			*sspi->rx_buf = word;
++		else if (sspi->bit_bytes == 2)
++			put_unaligned((u16)word, (u16 *)sspi->rx_buf);
++		else
++			put_unaligned(word, (u32 *)sspi->rx_buf);
++		sspi->rx_buf += sspi->bit_bytes;
++	}
++
++	sspi->len -= sspi->bit_bytes;
++	if (sspi->len > 0)
++		sun6i_spi_bit_start(sspi);
++	else
++		complete(&sspi->done);
++
++	return IRQ_HANDLED;
++}
++
++/*
++ * Bit-aligned transfers (H616 user manual 9.3.3.6, 9.3.6.12-9.3.6.15):
++ * frames of 1 to 32 bits go through TBR/RBR one at a time, without the
++ * FIFOs or DMA, on MOSI/MISO or on the single data line of a 3-wire
++ * device. A frame is sent or received, not both, and the clock is SPI
++ * mode 0 from a divider of its own.
++ */
++static int sun6i_spi_bit_transfer_one(struct spi_controller *host,
++				      struct spi_device *spi,
++				      struct spi_transfer *tfr)
++{
++	struct sun6i_spi *sspi = spi_controller_get_devdata(host);
++	unsigned long mclk_rate, time_left;
++	unsigned int div, tx_time;
++	int ret = 0;
++	u32 reg;
++
++	if ((tfr->tx_buf && tfr->rx_buf) ||
++	    (spi->mode & (SPI_CPOL | SPI_CPHA)) ||
++	    (tfr->tx_buf && tfr->tx_nbits != SPI_NBITS_SINGLE) ||
++	    (tfr->rx_buf && tfr->rx_nbits != SPI_NBITS_SINGLE))
++		return -EINVAL;
++
++	if (!tfr->len)
++		return 0;
++
++	mclk_rate = clk_get_rate(sspi->mclk);
++	if (mclk_rate < 2 * tfr->speed_hz)
++		clk_set_rate(sspi->mclk, 2 * tfr->speed_hz);
++	else if (mclk_rate / (2 * SUN6I_BA_CCR_MAX_DIV) > tfr->speed_hz)
++		clk_set_rate(sspi->mclk,
++			     2 * SUN6I_BA_CCR_MAX_DIV * tfr->speed_hz);
++	mclk_rate = clk_get_rate(sspi->mclk);
++
++	div = max(DIV_ROUND_UP(mclk_rate, 2 * tfr->speed_hz), 1U);
++	if (div > SUN6I_BA_CCR_MAX_DIV)
++		return -EINVAL;
++	tfr->effective_speed_hz = mclk_rate / (2 * div);
++
++	reinit_completion(&sspi->done);
++	sspi->tx_buf = tfr->tx_buf;
++	sspi->rx_buf = tfr->rx_buf;
++	sspi->len = tfr->len;
++	sspi->bit_bytes = spi_bpw_to_bytes(tfr->bits_per_word);
++	sspi->lsb_first = spi->mode & SPI_LSB_FIRST;
++
++	reg = sun6i_spi_read(sspi, SUN6I_TFR_CTL_REG);
++	reg &= ~(SUN6I_TFR_CTL_CPOL | SUN6I_TFR_CTL_CPHA);
++	reg |= SUN6I_TFR_CTL_CS_MANUAL;
++	sun6i_spi_write(sspi, SUN6I_TFR_CTL_REG, reg);
++
++	reg = sun6i_spi_read(sspi, SUN6I_GBL_CTL_REG);
++	reg |= SUN6I_GBL_CTL_BUS_ENABLE;
++	sun6i_spi_write(sspi, SUN6I_GBL_CTL_REG, reg);
++
++	reg = sun6i_spi_read(sspi, SUN6I_BATC_REG);
++	reg &= SUN6I_BATC_SS_LEVEL | SUN6I_BATC_SS_OWNER | SUN6I_BATC_SPOL |
++	       SUN6I_BATC_SS_SEL_MASK;
++	reg |= FIELD_PREP(SUN6I_BATC_WMS_MASK, spi->mode & SPI_3WIRE ?
++			  SUN6I_BATC_WMS_3WIRE : SUN6I_BATC_WMS_STD);
++	reg |= SUN6I_BATC_TBC_INT_EN;
++	if (tfr->rx_buf)
++		reg |= FIELD_PREP(SUN6I_BATC_RX_LEN_MASK, tfr->bits_per_word);
++	else
++		reg |= FIELD_PREP(SUN6I_BATC_TX_LEN_MASK, tfr->bits_per_word);
++	/* Sample on the standard edge up to 24 MHz, as in byte mode */
++	if (tfr->effective_speed_hz <= 24000000)
++		reg |= SUN6I_BATC_MSMS;
++	sspi->batc = reg;
++
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
++	sun6i_spi_write(sspi, SUN6I_BA_CCR_REG, div - 1);
++
++	sspi->bit_len = tfr->bits_per_word;
++	sun6i_spi_bit_start(sspi);
++
++	tx_time = spi_controller_xfer_timeout(host, tfr);
++	time_left = wait_for_completion_timeout(&sspi->done,
++						msecs_to_jiffies(tx_time));
++
++	reg = sspi->batc & ~SUN6I_BATC_TBC_INT_EN;
++	sun6i_spi_write(sspi, SUN6I_BATC_REG, reg | SUN6I_BATC_TBC);
++	sspi->bit_len = 0;
++
++	if (!time_left) {
++		dev_warn(&host->dev,
++			 "%s: timeout transferring %u bytes of %u-bit words@%iHz",
++			 dev_name(&spi->dev), tfr->len, tfr->bits_per_word,
++			 tfr->speed_hz);
++		ret = -ETIMEDOUT;
++	}
++
++	return ret;
++}
++
+ static int sun6i_spi_transfer_one(struct spi_controller *host,
+ 				  struct spi_device *spi,
+ 				  struct spi_transfer *tfr)
+@@ -463,6 +670,18 @@
+ 	if (tfr->len > SUN6I_MAX_XFER_SIZE)
+ 		return -EINVAL;
+ 
++	if (sun6i_spi_is_bit_xfer(spi, tfr))
++		return sun6i_spi_bit_transfer_one(host, spi, tfr);
++
++	if (sspi->cfg->has_bit_mode) {
++		/* Back to byte-aligned frames after a bit-aligned transfer */
++		reg = sun6i_spi_read(sspi, SUN6I_BATC_REG);
++		if (reg & SUN6I_BATC_WMS_MASK)
++			sun6i_spi_write(sspi, SUN6I_BATC_REG,
++					reg & ~(SUN6I_BATC_WMS_MASK |
++						SUN6I_BATC_TCE));
++	}
++
+ 	reinit_completion(&sspi->done);
+ 	reinit_completion(&sspi->dma_rx_done);
+ 	sspi->tx_buf = tfr->tx_buf;
+@@ -761,6 +980,9 @@
+ 	if (spi_controller_is_target(sspi->host))
+ 		return sun6i_spi_target_handler(sspi, status);
+ 
++	if (sspi->bit_len)
++		return sun6i_spi_bit_handler(sspi);
++
+ 	/* Transfer complete */
+ 	if (status & SUN6I_INT_CTL_TC) {
+ 		sun6i_spi_write(sspi, SUN6I_INT_STA_REG, SUN6I_INT_CTL_TC);
+@@ -855,7 +1077,8 @@
+ 	 * the fifo length we can just fill the fifo and wait for a single
+ 	 * irq, so don't bother setting up dma
+ 	 */
+-	return xfer->len > sspi->cfg->fifo_depth;
++	return xfer->len > sspi->cfg->fifo_depth &&
++	       !sun6i_spi_is_bit_xfer(spi, xfer);
+ }
+ 
+ static int sun6i_spi_probe(struct platform_device *pdev)
+@@ -910,7 +1133,10 @@
+ 		host->target_abort = sun6i_spi_target_abort;
+ 	else
+ 		host->mode_bits |= sspi->cfg->mode_bits;
+-	host->bits_per_word_mask = SPI_BPW_MASK(8);
++	if (!target_mode && sspi->cfg->has_bit_mode)
++		host->bits_per_word_mask = SPI_BPW_RANGE_MASK(1, 32);
++	else
++		host->bits_per_word_mask = SPI_BPW_MASK(8);
+ 	host->auto_runtime_pm = true;
+ 	host->max_transfer_size = sun6i_spi_max_transfer_size;
+ 
+@@ -1025,7 +1251,8 @@
+ 	.fifo_depth	= SUN8I_FIFO_DEPTH,
+ 	.has_clk_ctl	= true,
+ 	.has_sample_mode = true,
+-	.mode_bits	= SPI_RX_DUAL,
++	.has_bit_mode	= true,
++	.mode_bits	= SPI_RX_DUAL | SPI_3WIRE,
+ };
+ 
+ static const struct sun6i_spi_cfg sun50i_r329_spi_cfg = {
