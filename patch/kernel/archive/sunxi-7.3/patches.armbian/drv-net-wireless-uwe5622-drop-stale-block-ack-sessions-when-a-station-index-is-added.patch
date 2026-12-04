@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 16:00:00 +0000
+Subject: wireless: uwe5622: drop stale block-ack sessions when a station index is added
+
+While the host is suspended with a WoWLAN trigger set, the firmware
+sends no event but the suspend/resume, flow-control and power-down ones
+and, with the disconnect trigger, the disconnect. A link lost in suspend
+therefore reports the disconnect but not DEL_LUT_INDEX, and the receive
+block-ack sessions of the old association stay. After the next
+association to the same access point its frames start again at sequence
+number 0, fall behind the old reorder window and are dropped until the
+access point sets up a new block-ack session: the link is up but no
+data arrives.
+
+Delete the sessions of a station index when the firmware adds it.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ unisocwifi/wl_intf.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.c b/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/wl_intf.c
+@@ -1510,6 +1510,12 @@ void sprdwl_event_sta_lut(struct sprdwl_vif *vif, u8 *data, u16 len)
+ 		sprdwl_dis_flush_txlist(intf, i);
+ 		fallthrough;
+ 	case ADD_LUT_INDEX:
++		/*
++		 * The firmware does not send DEL_LUT_INDEX while the host is
++		 * suspended with a WoWLAN trigger set.
++		 */
++		if (sta_lut->action == ADD_LUT_INDEX)
++			peer_entry_delba((void *)intf, i);
+ 		intf->peer_entry[i].lut_index = i;
+ 		intf->peer_entry[i].ctx_id = sta_lut->ctx_id;
+ 		intf->peer_entry[i].ht_enable = sta_lut->is_ht_enable;
+-- 
+Armbian
+
