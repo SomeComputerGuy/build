@@ -117,7 +117,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static size_t sun6i_spi_max_transfer_size(struct spi_device *spi)
-@@ -443,6 +488,174 @@
+@@ -443,6 +488,182 @@
  	return 0;
  }
  
@@ -182,7 +182,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	unsigned int bits = tfr->bits_per_word;
 +	unsigned int bytes = spi_bpw_to_bytes(bits);
 +	unsigned int div, tx_time, done;
-+	unsigned long mclk_rate;
++	unsigned long mclk_rate, new_rate = 0;
 +	bool cs_level;
 +	int ret = 0;
 +	u32 reg, word;
@@ -198,11 +198,19 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +
 +	mclk_rate = clk_get_rate(sspi->mclk);
 +	if (mclk_rate < 2 * tfr->speed_hz)
-+		clk_set_rate(sspi->mclk, 2 * tfr->speed_hz);
++		new_rate = 2 * tfr->speed_hz;
 +	else if (mclk_rate / (2 * SUN6I_BA_CCR_MAX_DIV) > tfr->speed_hz)
-+		clk_set_rate(sspi->mclk,
-+			     2 * SUN6I_BA_CCR_MAX_DIV * tfr->speed_hz);
-+	mclk_rate = clk_get_rate(sspi->mclk);
++		new_rate = 2 * SUN6I_BA_CCR_MAX_DIV * tfr->speed_hz;
++
++	if (new_rate) {
++		/* As the vendor driver: no rate change on the running clock */
++		clk_disable(sspi->mclk);
++		clk_set_rate(sspi->mclk, new_rate);
++		ret = clk_enable(sspi->mclk);
++		if (ret)
++			return ret;
++		mclk_rate = clk_get_rate(sspi->mclk);
++	}
 +
 +	div = max(DIV_ROUND_UP(mclk_rate, 2 * tfr->speed_hz), 1U);
 +	if (div > SUN6I_BA_CCR_MAX_DIV)
@@ -292,7 +300,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int sun6i_spi_transfer_one(struct spi_controller *host,
  				  struct spi_device *spi,
  				  struct spi_transfer *tfr)
-@@ -463,6 +676,18 @@
+@@ -463,6 +684,18 @@
  	if (tfr->len > SUN6I_MAX_XFER_SIZE)
  		return -EINVAL;
  
@@ -311,7 +319,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	reinit_completion(&sspi->done);
  	reinit_completion(&sspi->dma_rx_done);
  	sspi->tx_buf = tfr->tx_buf;
-@@ -761,6 +986,9 @@
+@@ -761,6 +994,9 @@
  	if (spi_controller_is_target(sspi->host))
  		return sun6i_spi_target_handler(sspi, status);
  
@@ -321,7 +329,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	/* Transfer complete */
  	if (status & SUN6I_INT_CTL_TC) {
  		sun6i_spi_write(sspi, SUN6I_INT_STA_REG, SUN6I_INT_CTL_TC);
-@@ -855,7 +1083,8 @@
+@@ -855,7 +1091,8 @@
  	 * the fifo length we can just fill the fifo and wait for a single
  	 * irq, so don't bother setting up dma
  	 */
@@ -331,7 +339,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int sun6i_spi_probe(struct platform_device *pdev)
-@@ -910,7 +1139,10 @@
+@@ -910,7 +1147,10 @@
  		host->target_abort = sun6i_spi_target_abort;
  	else
  		host->mode_bits |= sspi->cfg->mode_bits;
@@ -343,7 +351,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	host->auto_runtime_pm = true;
  	host->max_transfer_size = sun6i_spi_max_transfer_size;
  
-@@ -1025,7 +1257,8 @@
+@@ -1025,7 +1265,8 @@
  	.fifo_depth	= SUN8I_FIFO_DEPTH,
  	.has_clk_ctl	= true,
  	.has_sample_mode = true,
