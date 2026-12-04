@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 04 Dec 2026 07:21:35 +0000
+Subject: [PATCH] drm/sun4i: vi_scaler: VSU8: scale mode 0 for packed YUV 4:2:2
+
+The vendor driver (de_vsu8_set_para()) programs scale mode 0 for the
+interleaved YUV 4:2:2 formats on the VSU8 scaler and mode 1 for the
+planar ones. Do the same. On the H616 this is VI channels 1 and 2.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -985,6 +985,8 @@
+ 
+ 		if (format->hsub == 1 && format->vsub == 1)
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
++		else if (type == SUN8I_SCALER_VI_8 && format->num_planes == 1)
++			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
+ 		else if (type == SUN8I_SCALER_VI_ED &&
+ 			 hscale < SUN8I_VI_SCALER_SCALE_UNIT &&
+ 			 vscale < SUN8I_VI_SCALER_SCALE_UNIT &&
