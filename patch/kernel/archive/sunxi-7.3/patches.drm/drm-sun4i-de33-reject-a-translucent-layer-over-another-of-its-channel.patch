@@ -4,29 +4,24 @@ Date: Mon, 30 Nov 2026 21:49:50 +0000
 Subject: [PATCH] drm/sun4i: de33: Reject a translucent layer over another
  of its channel
 
-Where two layers of a DE33 channel overlap, the overlay passes on only
-the top one with its alpha: nothing of the lower layer shows through a
-translucent top layer. An XRGB8888 layer at alpha 0x80 over an opaque
-layer of its channel is blended with the planes below the channel
-instead.
-
-Reject such a state, as the hardware cannot show it.
+Where two layers of a DE33 channel overlap, the overlay outputs only
+the top one, so a translucent top layer is blended with the planes
+below the channel. Reject such a state.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 23 +++++++++++++++++++----
- 1 file changed, 19 insertions(+), 4 deletions(-)
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 index 9dd2394..fc92e05 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -621,6 +621,14 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
+@@ -621,6 +621,13 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
  		sun50i_wb_vblank(wb, mixer, cur_line);
  }
  
-+/* nothing below @st shows through it */
 +static bool sun8i_plane_opaque(const struct drm_plane_state *st)
 +{
 +	return st->alpha == DRM_BLEND_ALPHA_OPAQUE &&
@@ -37,7 +32,7 @@ index 9dd2394..fc92e05 100644
  /*
   * A DE33 plane that lies wholly behind an opaque plane of its CRTC is not
   * fetched: none of its pixels reach the output, and reading a 3840x2160
-@@ -653,9 +661,7 @@ static bool sun8i_plane_shown(struct drm_atomic_commit *state,
+@@ -653,9 +660,7 @@ static bool sun8i_plane_shown(struct drm_atomic_commit *state,
  		      plane->state;
  		if (top->crtc != st->crtc || !top->visible ||
  		    top->normalized_zpos <= st->normalized_zpos ||
@@ -48,7 +43,7 @@ index 9dd2394..fc92e05 100644
  			continue;
  
  		if (top->dst.x1 <= st->dst.x1 && top->dst.y1 <= st->dst.y1 &&
-@@ -788,7 +794,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -788,7 +793,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  	struct sun8i_ovl ovl;
  	u32 sw0, sh0, dw0, dh0;
  	const char *why;
@@ -57,11 +52,10 @@ index 9dd2394..fc92e05 100644
  
  	/* also what a covered layer needs once it is uncovered */
  	sun8i_layer_ovl(layer, state, crtc, &ovl, true);
-@@ -835,6 +841,15 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -835,6 +840,14 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  		if ((u64)dx * sw % dw || (u64)dy * sh % dh)
  			goto reject;
  
-+		/* where layers overlap, the overlay outputs only the top one */
 +		why = "translucent layer over another";
 +		for (j = 0; j < i && !sun8i_plane_opaque(st); j++) {
 +			struct drm_rect r = st->dst;

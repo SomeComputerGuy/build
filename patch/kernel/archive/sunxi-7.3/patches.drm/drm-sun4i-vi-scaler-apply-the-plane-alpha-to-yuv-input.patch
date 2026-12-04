@@ -3,13 +3,10 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Mon, 30 Nov 2026 21:49:18 +0000
 Subject: [PATCH] drm/sun4i: vi-scaler: Apply the plane alpha to YUV input
 
-On DE3 and later the layer's alpha does not reach the blender for YUV
-input: the scaler outputs its global alpha, which is fixed at 0xff, so
-an NV12 plane at alpha 0x80 shows opaque. Program the plane alpha there,
-as the vendor driver does, and require one plane alpha for the YUV
-layers of a DE33 overlay, which share the scaler. That colour is never
-pre-multiplied, so the blender must multiply it also when a channel
-holds several YUV layers.
+On DE33 the scaler sets the alpha of YUV input and was fixed at 0xff,
+so an NV12 plane at alpha 0x80 showed opaque. Program the plane alpha
+there, require one plane alpha for the YUV layers of an overlay, and
+leave YUV colour to the blender's multiply.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
@@ -17,9 +14,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  drivers/gpu/drm/sun4i/sun8i_mixer.c     | 23 +++++++++++++++--------
  drivers/gpu/drm/sun4i/sun8i_ui_layer.c  |  3 ++-
  drivers/gpu/drm/sun4i/sun8i_vi_layer.c  |  2 +-
- drivers/gpu/drm/sun4i/sun8i_vi_scaler.c |  7 +++++--
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c |  6 ++++--
  drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  3 ++-
- 5 files changed, 25 insertions(+), 13 deletions(-)
+ 5 files changed, 24 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 index baa31f2..9dd2394 100644
@@ -119,11 +116,10 @@ index 9d44050..77bb1f7 100644
  {
  	unsigned int type = layer->cfg->scaler_type[layer->channel];
  	u32 chphase, cvphase;
-@@ -995,8 +996,10 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+@@ -995,8 +996,9 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
  
  		regmap_write(layer->regs,
  			     SUN50I_SCALER_VSU_SCALE_MODE(base), val);
-+		/* YUV reaches the scaler without alpha: it adds this one */
  		regmap_write(layer->regs,
 -			     SUN50I_SCALER_VSU_GLB_ALPHA(base), 0xff);
 +			     SUN50I_SCALER_VSU_GLB_ALPHA(base),
