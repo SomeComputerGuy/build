@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Subject: media: sun8i-rotate: clear the registers of unused planes
+
+rotate_calc_addr_pitch() fills only the planes the format has, and
+rotate_device_run() then writes all three pitch and address pairs to
+the core: for one and two plane formats the registers of the missing
+planes get whatever was on the stack.
+
+Write 0 for the planes a format does not have.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -46,7 +46,13 @@ static void rotate_calc_addr_pitch(dma_addr_t buffer,
+ 	u32 size;
+ 	int i;
+ 
+-	for (i = 0; i < fmt->planes; i++) {
++	for (i = 0; i < 3; i++) {
++		if (i >= fmt->planes) {
++			pitch[i] = 0;
++			addr[i] = 0;
++			continue;
++		}
++
+ 		pitch[i] = bytesperline;
+ 		addr[i] = buffer;
+ 		if (i > 0)
