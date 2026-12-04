@@ -19,7 +19,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 3d500f6..4bbde32 100644
+index 9dd2394..fc92e05 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 @@ -621,6 +621,14 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
@@ -48,7 +48,7 @@ index 3d500f6..4bbde32 100644
  			continue;
  
  		if (top->dst.x1 <= st->dst.x1 && top->dst.y1 <= st->dst.y1 &&
-@@ -784,7 +790,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -788,7 +794,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  	struct sun8i_ovl ovl;
  	u32 sw0, sh0, dw0, dh0;
  	const char *why;
@@ -57,7 +57,7 @@ index 3d500f6..4bbde32 100644
  
  	/* also what a covered layer needs once it is uncovered */
  	sun8i_layer_ovl(layer, state, crtc, &ovl, true);
-@@ -831,6 +837,15 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -835,6 +841,15 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  		if ((u64)dx * sw % dw || (u64)dy * sh % dh)
  			goto reject;
  
