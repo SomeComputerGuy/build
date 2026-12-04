@@ -48,7 +48,7 @@
 			status = "okay";
 
 			eeprom@64 {
-				compatible = "slave-24c02";
+				compatible = "linux,target-24c02";
 				/* 0x64 | I2C_OWN_SLAVE_ADDRESS (bit 30) */
 				reg = <0x40000064>;
 			};
