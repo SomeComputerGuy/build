@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:34:12 +0000
+Subject: [PATCH] drm/panfrost: Unmask the interrupts of a reassigned address
+ space
+
+An AS with an unhandled fault stays in as_faulty_mask when its context
+is released or when it is reclaimed from the LRU list. The context that
+gets the AS next runs with its MMU interrupts masked, so a heap fault
+hangs the job until the scheduler timeout.
+
+Clear and unmask the AS on this path as well.
+
+Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 377a739..6e9c65b 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -259,6 +259,20 @@ static int panfrost_mmu_cfg_init(struct panfrost_mmu *mmu,
+ 	}
+ }
+ 
++static bool panfrost_mmu_as_unmask(struct panfrost_device *pfdev, int as)
++{
++	u32 mask = BIT(as) | BIT(16 + as);
++
++	if (!(pfdev->as_faulty_mask & mask))
++		return false;
++
++	pfdev->as_faulty_mask &= ~mask;
++	mmu_write(pfdev, MMU_INT_CLEAR, mask);
++	mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
++
++	return true;
++}
++
+ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+ {
+ 	int as;
+@@ -268,7 +282,6 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+ 	as = mmu->as;
+ 	if (as >= 0) {
+ 		int en = atomic_inc_return(&mmu->as_count);
+-		u32 mask = BIT(as) | BIT(16 + as);
+ 
+ 		/*
+ 		 * AS can be retained by active jobs or a perfcnt context,
+@@ -278,14 +291,11 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+ 
+ 		list_move(&mmu->list, &pfdev->as_lru_list);
+ 
+-		if (pfdev->as_faulty_mask & mask) {
++		if (panfrost_mmu_as_unmask(pfdev, as)) {
+ 			/* Unhandled pagefault on this AS, the MMU was
+ 			 * disabled. We need to re-enable the MMU after
+ 			 * clearing+unmasking the AS interrupts.
+ 			 */
+-			pfdev->as_faulty_mask &= ~mask;
+-			mmu_write(pfdev, MMU_INT_CLEAR, mask);
+-			mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
+ 			panfrost_mmu_enable(pfdev, mmu);
+ 		}
+ 
+@@ -323,6 +333,7 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+ 		"Assigned AS%d to mmu %p, alloc_mask=%lx",
+ 		as, mmu, pfdev->as_alloc_mask);
+ 
++	panfrost_mmu_as_unmask(pfdev, as);
+ 	panfrost_mmu_enable(pfdev, mmu);
+ 
+ out:

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:34:14 +0000
+Subject: [PATCH] drm/panfrost: Read the MMU interrupt status under the AS lock
+
+Disabling an AS kills its job with another fault, so the raw fault bit
+of the AS stays set. The IRQ thread ignores it when it re-reads the
+status, but not on entry, and it reads as_faulty_mask without the lock.
+A fault on another AS can then handle the stale bit again, and disable
+an AS that panfrost_mmu_as_get() has just enabled for a new job.
+
+Read the raw status and as_faulty_mask together under as_lock.
+
+Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 6e9c65b..6a0d13b 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -1051,10 +1051,21 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
+ 	return IRQ_WAKE_THREAD;
+ }
+ 
++static u32 panfrost_mmu_irq_status(struct panfrost_device *pfdev)
++{
++	u32 status;
++
++	spin_lock(&pfdev->as_lock);
++	status = mmu_read(pfdev, MMU_INT_RAWSTAT) & ~pfdev->as_faulty_mask;
++	spin_unlock(&pfdev->as_lock);
++
++	return status;
++}
++
+ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+ {
+ 	struct panfrost_device *pfdev = data;
+-	u32 status = mmu_read(pfdev, MMU_INT_RAWSTAT);
++	u32 status = panfrost_mmu_irq_status(pfdev);
+ 	int ret;
+ 
+ 	while (status) {
+@@ -1116,7 +1127,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+ 
+ 		/* If we received new MMU interrupts, process them before returning. */
+ 		if (!status)
+-			status = mmu_read(pfdev, MMU_INT_RAWSTAT) & ~pfdev->as_faulty_mask;
++			status = panfrost_mmu_irq_status(pfdev);
+ 	}
+ 
+ 	/* Enable interrupts only if we're not about to get suspended */
