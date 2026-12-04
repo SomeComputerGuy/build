@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 20:00:00 +0000
+Subject: wireless: uwe5622: always drop the scheduled scan on stop
+
+When the firmware is gone the stop command fails and sched_scan_stop
+returns the error. cfg80211 then keeps the request on its list and
+warns in cfg80211_netdev_notifier_call() at NETDEV_DOWN.
+
+Clear the scheduled scan state and return 0 even if the firmware does
+not answer; the driver reports no results for a cleared request.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ unisocwifi/cfg80211.c | 15 +++++++--------
+ 1 file changed, 7 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c b/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/cfg80211.c
+@@ -2136,15 +2136,14 @@ static int sprdwl_cfg80211_sched_scan_stop(struct wiphy *wiphy,
+ 	}
+ 	vif = netdev_priv(ndev);
+ 	ret = sprdwl_sched_scan_stop(priv, vif->ctx_id);
+-	if (!ret) {
+-		spin_lock_bh(&priv->sched_scan_lock);
+-		vif->priv->sched_scan_request = NULL;
+-		vif->priv->sched_scan_vif = NULL;
+-		spin_unlock_bh(&priv->sched_scan_lock);
+-	} else {
++	if (ret)
+ 		wl_ndev_log(L_ERR, ndev, "%s  scan stop failed\n", __func__);
+-	}
+-	return ret;
++
++	spin_lock_bh(&priv->sched_scan_lock);
++	vif->priv->sched_scan_request = NULL;
++	vif->priv->sched_scan_vif = NULL;
++	spin_unlock_bh(&priv->sched_scan_lock);
++	return 0;
+ }
+ 
+ #ifdef SYNC_DISCONNECT
+-- 
+Armbian
+
