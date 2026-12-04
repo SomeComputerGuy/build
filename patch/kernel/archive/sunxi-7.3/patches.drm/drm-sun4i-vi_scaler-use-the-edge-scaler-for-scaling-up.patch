@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 04 Dec 2026 07:21:35 +0000
+Subject: [PATCH] drm/sun4i: vi_scaler: Use the edge scaler for scaling up
+
+The edge-directed mode was selected when both steps are above 1.0,
+which is scaling down. The vendor driver (de_vsu_ed_set_para()) selects
+it for subsampled YUV when both steps are below 1.0 and the input fits
+the edge scaler's line buffer, and uses the normal mode otherwise.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -986,8 +986,8 @@
+ 		if (format->hsub == 1 && format->vsub == 1)
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_UI;
+ 		else if (type == SUN8I_SCALER_VI_ED &&
+-			 hscale > SUN8I_VI_SCALER_SCALE_UNIT &&
+-			 vscale > SUN8I_VI_SCALER_SCALE_UNIT &&
++			 hscale < SUN8I_VI_SCALER_SCALE_UNIT &&
++			 vscale < SUN8I_VI_SCALER_SCALE_UNIT &&
+ 			 src_w <= layer->cfg->scanline_ed[layer->channel])
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_ED_SCALE;
+ 		else
