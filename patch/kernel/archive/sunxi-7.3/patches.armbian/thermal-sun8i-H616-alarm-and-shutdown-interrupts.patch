@@ -61,7 +61,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +						 GENMASK(11, 0))
  
  #define SUN55I_A523_DELIMITER			0x7c8
- #define SUN55I_A523_OFFSET_ABOVE		2736
+ #define SUN55I_A523_OFFSET_BELOW		2736
 @@ -69,12 +82,18 @@
  	struct ths_device		*tmdev;
  	struct thermal_zone_device	*tzd;
@@ -81,7 +81,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	int		sensor_num;
  	int		offset;
  	int		scale;
-@@ -162,6 +181,73 @@
+@@ -166,6 +185,73 @@
  	.get_temp = sun8i_ths_get_temp,
  };
  
@@ -155,7 +155,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static const struct regmap_config config = {
  	.reg_bits = 32,
  	.val_bits = 32,
-@@ -205,12 +291,64 @@
+@@ -209,12 +295,64 @@
  	return irq_bitmap;
  }
  
@@ -220,7 +220,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	for_each_set_bit(i, &irq_bitmap, tmdev->chip->sensor_num) {
  		/* We allow some zones to not register. */
  		if (IS_ERR(tmdev->sensor[i].tzd))
-@@ -699,7 +837,8 @@
+@@ -662,7 +800,8 @@
  			devm_thermal_of_zone_register(tmdev->dev,
  						      i,
  						      &tmdev->sensor[i],
@@ -230,7 +230,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  		/*
  		 * If an individual zone fails to register for reasons
-@@ -716,6 +855,18 @@
+@@ -676,6 +815,18 @@
  		}
  
  		devm_thermal_add_hwmon_sysfs(tmdev->dev, tmdev->sensor[i].tzd);
@@ -249,7 +249,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	}
  
  	return 0;
-@@ -884,6 +1035,7 @@
+@@ -842,6 +993,7 @@
  	.sensor_num = 4,
  	.has_bus_clk_reset = true,
  	.needs_sram = true,

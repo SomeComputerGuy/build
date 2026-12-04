@@ -31,10 +31,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  3 files changed, 192 insertions(+), 67 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index 5c927a0c7..b555c5769 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -279,6 +279,13 @@ struct cedrus_ctx {
+@@ -266,6 +266,13 @@
  		} avs2;
  		struct {
  			unsigned int	subsampling;
@@ -46,9 +45,9 @@ index 5c927a0c7..b555c5769 100644
 +			dma_addr_t	chroma_buf_dma;
 +			size_t		chroma_buf_size;
  		} jpeg;
- 		struct {
- 			void		*mb_info_buf;
-@@ -308,6 +315,7 @@ struct cedrus_dec_ops {
+ 	} codec;
+ };
+@@ -288,6 +295,7 @@
  			     enum cedrus_irq_status *status);
  	unsigned int (*extra_cap_size)(struct cedrus_ctx *ctx,
  				       struct v4l2_pix_format *pix_fmt);
@@ -57,10 +56,9 @@ index 5c927a0c7..b555c5769 100644
  
  #define CEDRUS_WATCHDOG_TIMEOUT_MS	2000
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-index 08edea898..90401bdae 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -296,6 +296,9 @@ static irqreturn_t cedrus_irq(int irq, void *data)
+@@ -296,6 +296,9 @@
  	else
  		state = VB2_BUF_STATE_DONE;
  
@@ -71,7 +69,6 @@ index 08edea898..90401bdae 100644
  					 state);
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
-index 91929716f..d0e9a4053 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
 @@ -5,6 +5,7 @@
@@ -82,7 +79,7 @@ index 91929716f..d0e9a4053 100644
  #include <linux/string.h>
  
  #include <media/videobuf2-dma-contig.h>
-@@ -228,6 +229,18 @@ static int cedrus_jpeg_fail(struct cedrus_ctx *ctx, const char *what)
+@@ -228,6 +229,18 @@
  	return -EINVAL;
  }
  
@@ -101,7 +98,7 @@ index 91929716f..d0e9a4053 100644
  static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  {
  	struct cedrus_dev *dev = ctx->dev;
-@@ -248,7 +261,9 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -248,7 +261,9 @@
  	const u8 *quant_y, *quant_c;
  	unsigned int mcu_w, mcu_h, i;
  	u32 reg, subsampling;
@@ -112,7 +109,7 @@ index 91929716f..d0e9a4053 100644
  	unsigned long size;
  	void *src_vaddr;
  	u16 width, height;
-@@ -274,9 +289,13 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -274,9 +289,13 @@
  	if (header.frame.precision != 8)
  		return cedrus_jpeg_fail(ctx, "sample precision is not 8 bits");
  
@@ -129,13 +126,40 @@ index 91929716f..d0e9a4053 100644
  
  	/* One interleaved scan carrying every component. */
  	if (scan_header.num_components != header.frame.num_components)
-@@ -290,50 +309,51 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -290,49 +309,50 @@
  	if (header.ecs_offset >= size)
  		return cedrus_jpeg_fail(ctx, "no entropy coded data");
  
 -	grey = header.frame.num_components == 1;
 -	force_420 = false;
--
++	if (comp[1].horizontal_sampling_factor != 1 ||
++	    comp[1].vertical_sampling_factor != 1 ||
++	    comp[2].horizontal_sampling_factor != 1 ||
++	    comp[2].vertical_sampling_factor != 1)
++		return cedrus_jpeg_fail(ctx, "chroma sampling factors");
++
++	h = comp[0].horizontal_sampling_factor;
++	v = comp[0].vertical_sampling_factor;
++	switch (h << 4 | v) {
++	case 0x22:
++		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_420;
++		break;
++	case 0x21:
++		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_422;
++		break;
++	case 0x11:
++		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_444;
++		break;
++	case 0x12:
++		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_422T;
++		break;
++	case 0x41:
++		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_411;
++		break;
++	default:
++		return cedrus_jpeg_fail(ctx, "luma sampling factors");
++	}
+ 
 -	if (grey) {
 -		/* A single-component scan codes one 8x8 block per MCU. */
 -		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_400;
@@ -170,39 +194,6 @@ index 91929716f..d0e9a4053 100644
 -		default:
 -			return cedrus_jpeg_fail(ctx, "luma sampling factors");
 -		}
--
--		/* All capture formats are 4:2:0. */
--		force_420 = subsampling != VE_DEC_MPEG_TRIGGER_CHROMA_FMT_420;
--		mcu_w = 8 * h;
--		mcu_h = 8 * v;
-+	if (comp[1].horizontal_sampling_factor != 1 ||
-+	    comp[1].vertical_sampling_factor != 1 ||
-+	    comp[2].horizontal_sampling_factor != 1 ||
-+	    comp[2].vertical_sampling_factor != 1)
-+		return cedrus_jpeg_fail(ctx, "chroma sampling factors");
-+
-+	h = comp[0].horizontal_sampling_factor;
-+	v = comp[0].vertical_sampling_factor;
-+	switch (h << 4 | v) {
-+	case 0x22:
-+		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_420;
-+		break;
-+	case 0x21:
-+		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_422;
-+		break;
-+	case 0x11:
-+		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_444;
-+		break;
-+	case 0x12:
-+		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_422T;
-+		break;
-+	case 0x41:
-+		subsampling = VE_DEC_MPEG_TRIGGER_CHROMA_FMT_411;
-+		break;
-+	default:
-+		return cedrus_jpeg_fail(ctx, "luma sampling factors");
- 	}
- 
 +	/*
 +	 * All capture formats are 4:2:0. As the vendor library, set
 +	 * FORCE_420 only for 4:2:2 and 4:4:4: with it, 4:1:1 hung the H616
@@ -216,14 +207,18 @@ index 91929716f..d0e9a4053 100644
 +	s411 = subsampling == VE_DEC_MPEG_TRIGGER_CHROMA_FMT_411;
 +	mcu_w = 8 * h;
 +	mcu_h = 8 * v;
-+
+ 
+-		/* All capture formats are 4:2:0. */
+-		force_420 = subsampling != VE_DEC_MPEG_TRIGGER_CHROMA_FMT_420;
+-		mcu_w = 8 * h;
+-		mcu_h = 8 * v;
+-	}
 +	if (s411 && dst_fmt->pixelformat == V4L2_PIX_FMT_NV12_32L32)
 +		return cedrus_jpeg_fail(ctx, "4:1:1 needs a linear capture format");
-+
+ 
  	/*
  	 * The engine writes whole MCUs: the picture must fit the capture
- 	 * buffer, and its MCU-padded width the line stride.
-@@ -352,13 +372,12 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -352,13 +372,12 @@
  	/* Quantisation: Y and one table shared by Cb and Cr. */
  	quant_y = cedrus_jpeg_get_quant(quantization_tables,
  					comp[0].quantization_table_selector);
@@ -240,7 +235,7 @@ index 91929716f..d0e9a4053 100644
  		     comp[1].quantization_table_selector) {
  		const u8 *quant_cr = cedrus_jpeg_get_quant(quantization_tables,
  				comp[2].quantization_table_selector);
-@@ -370,7 +389,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -370,7 +389,7 @@
  	/* Huffman: Y-DC, Y-AC, C-DC, C-AC. */
  	for (i = 0; i < 2; i++) {
  		struct v4l2_jpeg_scan_component_spec *sc =
@@ -249,7 +244,7 @@ index 91929716f..d0e9a4053 100644
  
  		ret = cedrus_jpeg_get_huff(huffman_tables, false,
  					   sc->dc_entropy_coding_table_selector,
-@@ -383,8 +402,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -383,8 +402,7 @@
  			return cedrus_jpeg_fail(ctx, "invalid DHT table");
  	}
  
@@ -259,7 +254,7 @@ index 91929716f..d0e9a4053 100644
  	     scan_header.component[1].dc_entropy_coding_table_selector ||
  	     scan_header.component[2].ac_entropy_coding_table_selector !=
  	     scan_header.component[1].ac_entropy_coding_table_selector)) {
-@@ -411,18 +429,25 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -411,18 +429,25 @@
  	dst_luma_addr = cedrus_dst_buf_addr(ctx, dst_buf, 0);
  	dst_chroma_addr = cedrus_dst_buf_addr(ctx, dst_buf, 1);
  
@@ -297,7 +292,7 @@ index 91929716f..d0e9a4053 100644
  	}
  
  	ctx->codec.jpeg.subsampling = subsampling;
-@@ -465,8 +490,14 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -465,8 +490,14 @@
  	reg = src_buf_addr + vb2_plane_size(src_buf, 0) - 1;
  	cedrus_write(dev, VE_DEC_MPEG_VLD_END_ADDR, reg);
  
@@ -314,7 +309,7 @@ index 91929716f..d0e9a4053 100644
  
  	/* Enable appropriate interrupts and components. */
  	reg = VE_DEC_MPEG_CTRL_IRQ_MASK;
-@@ -504,10 +535,93 @@ static void cedrus_jpeg_trigger(struct cedrus_ctx *ctx)
+@@ -504,10 +535,93 @@
  	cedrus_write(dev, VE_DEC_MPEG_TRIGGER, reg);
  }
  

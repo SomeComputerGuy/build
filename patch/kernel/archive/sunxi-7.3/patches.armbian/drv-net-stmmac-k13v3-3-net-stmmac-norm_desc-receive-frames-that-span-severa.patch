@@ -36,10 +36,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 21 insertions(+), 16 deletions(-)
 
 diff --git a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
-index 2cc273b..de30dfd 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
-@@ -68,10 +68,9 @@ static int ndesc_get_rx_status(struct stmmac_extra_stats *x,
+@@ -68,10 +68,9 @@
  	if (unlikely(rdes0 & RDES0_OWN))
  		return dma_own;
  
@@ -53,7 +52,7 @@ index 2cc273b..de30dfd 100644
  
  	if (unlikely(rdes0 & RDES0_ERROR_SUMMARY)) {
  		if (unlikely(rdes0 & RDES0_DESCRIPTOR_ERROR))
-@@ -111,12 +110,9 @@ static int ndesc_get_rx_status(struct stmmac_extra_stats *x,
+@@ -111,12 +110,9 @@
  static void ndesc_init_rx_desc(struct dma_desc *p, int disable_rx_ic,
  			       u8 descriptor_mode, int end, int bfsize)
  {
@@ -68,10 +67,9 @@ index 2cc273b..de30dfd 100644
  	if (descriptor_mode == STMMAC_CHAIN_MODE)
  		ndesc_rx_set_on_chain(p, end);
 diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
-index ec2b17c..6acfb67 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
-@@ -5206,6 +5206,12 @@ static unsigned int stmmac_rx_buf1_len(struct stmmac_priv *priv,
+@@ -5270,6 +5270,12 @@
  
  	plen = stmmac_get_rx_frame_len(priv, p, coe);
  
@@ -84,9 +82,9 @@ index ec2b17c..6acfb67 100644
  	/* Last descriptor and not split header: buffer1 holds the remaining
  	 * bytes of the frame, up to dma_buf_sz
  	 */
-@@ -5856,9 +5862,18 @@ read_again:
- 		buf2_len = stmmac_rx_buf2_len(priv, p, status, len);
- 		len += buf2_len;
+@@ -5956,9 +5962,18 @@
+ 			goto next;
+ 		}
  
 -		/* ACS is disabled; strip manually. */
 -		if (likely(!(status & rx_not_ls)))
@@ -104,4 +102,4 @@ index ec2b17c..6acfb67 100644
 +		}
  
  		if (!skb) {
- 			unsigned int pre_len, sync_len;
+ 			/* Each frame starts here: reset the FCS handling */

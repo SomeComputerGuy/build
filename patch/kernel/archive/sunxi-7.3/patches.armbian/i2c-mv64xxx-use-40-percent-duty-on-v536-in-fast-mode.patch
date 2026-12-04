@@ -35,8 +35,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	bool			clk_duty_40;
  	struct i2c_bus_recovery_info	rinfo;
  	bool			atomic;
- 	bool			rtpm_pinned;
-@@ -213,7 +216,8 @@
+ };
+@@ -212,7 +215,8 @@
  	}
  
  	writel(0, drv_data->reg_base + drv_data->reg_offsets.soft_reset);
@@ -46,7 +46,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  		drv_data->reg_base + drv_data->reg_offsets.clock);
  	writel(0, drv_data->reg_base + drv_data->reg_offsets.addr);
  	writel(0, drv_data->reg_base + drv_data->reg_offsets.ext_addr);
-@@ -917,6 +921,15 @@
+@@ -916,6 +920,15 @@
  	if (of_device_is_compatible(np, "allwinner,sun6i-a31-i2c"))
  		drv_data->irq_clear_inverted = true;
  

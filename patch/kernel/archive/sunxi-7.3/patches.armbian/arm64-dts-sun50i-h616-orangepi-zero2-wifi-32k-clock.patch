@@ -25,10 +25,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero.dtsi
-index 111111111111..222222222222 100644
 --- a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero.dtsi
 +++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero.dtsi
-@@ -96,8 +96,8 @@ reg_vcc_wifi_io: vcc-wifi-io {
+@@ -102,8 +102,8 @@
  
  	wifi_pwrseq: wifi-pwrseq {
  		compatible = "mmc-pwrseq-simple";
@@ -40,12 +39,11 @@ index 111111111111..222222222222 100644
  		post-power-on-delay-ms = <200>;
  	};
 diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
-index 111111111111..222222222222 100644
 --- a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
 +++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
-@@ -172,3 +172,9 @@ flash@0 {
- 		spi-rx-bus-width = <2>;
- 	};
+@@ -168,3 +168,9 @@
+ &spi_flash {
+ 	vcc-supply = <&reg_aldo1>;
  };
 +
 +&wifi_pwrseq {

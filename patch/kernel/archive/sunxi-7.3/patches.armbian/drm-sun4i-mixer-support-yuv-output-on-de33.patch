@@ -35,10 +35,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  5 files changed, 175 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-@@ -161,6 +161,16 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+@@ -161,6 +161,16 @@
  
  	sun4i_tcon_mode_set(scrtc->tcon, encoder, mode);
  	sunxi_engine_mode_set(scrtc->engine, mode);
@@ -56,7 +55,6 @@ index 111111111111..222222222222 100644
  
  static const struct drm_crtc_helper_funcs sun4i_crtc_helper_funcs = {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_csc.c b/drivers/gpu/drm/sun4i/sun8i_csc.c
-index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_csc.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
 @@ -3,11 +3,13 @@
@@ -73,7 +71,7 @@ index 111111111111..222222222222 100644
  #include "sun8i_csc.h"
  #include "sun8i_mixer.h"
  
-@@ -15,6 +17,9 @@ enum sun8i_csc_mode {
+@@ -15,6 +17,9 @@
  	SUN8I_CSC_MODE_OFF,
  	SUN8I_CSC_MODE_YUV2RGB,
  	SUN8I_CSC_MODE_YVU2RGB,
@@ -83,9 +81,9 @@ index 111111111111..222222222222 100644
  };
  
  static const u32 ccsc_base[][2] = {
-@@ -116,6 +121,54 @@ static const u32 yuv2rgb_de3[2][3][12] = {
- 	},
- };
+@@ -137,6 +142,54 @@
+ 		sun8i_de3_ccsc_set_identity(map, i);
+ }
  
 +/*
 + * Conversions into limited range BT.601 YCbCr, the only output colour space
@@ -138,7 +136,7 @@ index 111111111111..222222222222 100644
  static void sun8i_csc_setup(struct regmap *map, u32 base,
  			    enum sun8i_csc_mode mode,
  			    enum drm_color_encoding encoding,
-@@ -236,7 +289,18 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+@@ -250,7 +303,18 @@
  	const u32 *table;
  	int i;
  
@@ -158,7 +156,7 @@ index 111111111111..222222222222 100644
  	base = DE33_CCSC_BASE + layer * DE33_CH_SIZE;
  
  	switch (mode) {
-@@ -244,11 +308,14 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+@@ -258,11 +322,14 @@
  		val = 0;
  		break;
  	case SUN8I_CSC_MODE_YUV2RGB:
@@ -173,7 +171,7 @@ index 111111111111..222222222222 100644
  		val = SUN8I_CSC_CTRL_EN;
  		sun8i_de33_convert_table(table, csc);
  		for (i = 0; i < 15; i++) {
-@@ -271,32 +338,64 @@ static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+@@ -285,32 +352,64 @@
  	regmap_write(map, SUN8I_CSC_CTRL(base), val);
  }
  
@@ -244,10 +242,9 @@ index 111111111111..222222222222 100644
  
  	if (layer->cfg->de_type == SUN8I_MIXER_DE3) {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -514,10 +514,57 @@ static const struct sunxi_engine_ops sun8i_engine_ops = {
+@@ -529,10 +529,57 @@
  	.vblank_quirk		= sun8i_mixer_vblank_quirk,
  };
  
@@ -309,7 +306,6 @@ index 111111111111..222222222222 100644
  
  static const struct regmap_config sun8i_mixer_regmap_config = {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
 @@ -93,6 +93,8 @@
@@ -321,7 +317,7 @@ index 111111111111..222222222222 100644
  /*
   * Blend coefficients: pixel fs = 1, fd = 1 - As; alpha fs = 1, fd = 1 - As,
   * i.e. the "source over" operator on pre-multiplied data. Pipes flagged as
-@@ -96,6 +98,8 @@
+@@ -105,6 +107,8 @@
  #define SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(n)	((n) << 2)
  
  #define SUN8I_MIXER_BLEND_OUTCTL_INTERLACED	BIT(1)
@@ -330,7 +326,7 @@ index 111111111111..222222222222 100644
  
  #define SUN50I_MIXER_BLEND_CSC_CTL_EN(ch)	BIT(ch)
  #define SUN50I_MIXER_BLEND_CSC_CONST_VAL(d, c)	(((d) << 16) | ((c) & 0xffff))
-@@ -247,6 +251,8 @@ struct sun8i_mixer {
+@@ -270,6 +274,8 @@
  
  	struct regmap			*top_regs;
  	struct device			*planes_dev;
@@ -340,7 +336,6 @@ index 111111111111..222222222222 100644
  	bool				hw_preconfigured;
  
 diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 @@ -21,6 +21,7 @@
@@ -351,7 +346,7 @@ index 111111111111..222222222222 100644
  #include "sun8i_mixer.h"
  #include "sun8i_ui_layer.h"
  #include "sun8i_ui_scaler.h"
-@@ -200,6 +201,9 @@ static void sun8i_ui_layer_atomic_update(struct drm_plane *plane,
+@@ -203,6 +204,9 @@
  
  	sun8i_ui_layer_update_attributes(layer, plane);
  	sun8i_ui_layer_update_coord(layer, plane);

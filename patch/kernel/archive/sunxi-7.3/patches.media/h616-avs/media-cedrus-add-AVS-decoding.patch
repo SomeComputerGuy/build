@@ -52,10 +52,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  create mode 100644 drivers/staging/media/sunxi/cedrus/cedrus_avs.c
 
 diff --git a/drivers/staging/media/sunxi/cedrus/Makefile b/drivers/staging/media/sunxi/cedrus/Makefile
-index 47b9ce781..5c352ed0c 100644
 --- a/drivers/staging/media/sunxi/cedrus/Makefile
 +++ b/drivers/staging/media/sunxi/cedrus/Makefile
-@@ -4,4 +4,5 @@ obj-$(CONFIG_VIDEO_SUNXI_CEDRUS) += sunxi-cedrus.o
+@@ -4,4 +4,5 @@
  sunxi-cedrus-y = cedrus.o cedrus_video.o cedrus_hw.o cedrus_dec.o \
  		 cedrus_mpeg2.o cedrus_h264.o cedrus_h265.o \
  		 cedrus_vp8.o cedrus_vp9.o cedrus_vc1.o \
@@ -63,10 +62,9 @@ index 47b9ce781..5c352ed0c 100644
 +		 cedrus_mpeg4.o cedrus_avs2.o cedrus_jpeg.o \
 +		 cedrus_avs.o
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
-index 7fbdca8ac..5964b65af 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -186,6 +186,28 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+@@ -186,6 +186,28 @@
  			ctx->bit_depth = bit_depth;
  			cedrus_reset_cap_format(ctx);
  		}
@@ -95,7 +93,7 @@ index 7fbdca8ac..5964b65af 100644
  	} else if (ctrl->id == V4L2_CID_STATELESS_VC1_SEQUENCE) {
  		const struct v4l2_ctrl_vc1_sequence *seq = ctrl->p_new.p_vc1_sequence;
  
-@@ -574,6 +596,25 @@ static const struct cedrus_control cedrus_controls[] = {
+@@ -603,6 +625,25 @@
  		},
  		.capabilities	= CEDRUS_CAPABILITY_AVS2_DEC,
  	},
@@ -121,7 +119,7 @@ index 7fbdca8ac..5964b65af 100644
  };
  
  #define CEDRUS_CONTROLS_COUNT	ARRAY_SIZE(cedrus_controls)
-@@ -701,6 +742,20 @@ static int cedrus_request_validate(struct media_request *req)
+@@ -730,6 +771,20 @@
  		return -EINVAL;
  	}
  
@@ -143,7 +141,6 @@ index 7fbdca8ac..5964b65af 100644
  }
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index 28caf9016..5c927a0c7 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
 @@ -39,6 +39,7 @@
@@ -154,7 +151,7 @@ index 28caf9016..5c927a0c7 100644
  
  #define CEDRUS_VC1_MIN_WIDTH		128
  
-@@ -141,6 +142,12 @@ struct cedrus_avs2_run {
+@@ -141,6 +142,12 @@
  	const struct v4l2_ctrl_avs2_alf			*alf;
  };
  
@@ -167,7 +164,7 @@ index 28caf9016..5c927a0c7 100644
  struct cedrus_run {
  	struct vb2_v4l2_buffer	*src;
  	struct vb2_v4l2_buffer	*dst;
-@@ -154,6 +161,7 @@ struct cedrus_run {
+@@ -154,6 +161,7 @@
  		struct cedrus_vc1_run	vc1;
  		struct cedrus_mpeg4_run	mpeg4;
  		struct cedrus_avs2_run	avs2;
@@ -175,7 +172,7 @@ index 28caf9016..5c927a0c7 100644
  	};
  };
  
-@@ -191,6 +199,11 @@ struct cedrus_buffer {
+@@ -191,6 +199,11 @@
  			dma_addr_t	mv_col_buf_dma;
  			ssize_t		mv_col_buf_size;
  		} avs2;
@@ -187,9 +184,9 @@ index 28caf9016..5c927a0c7 100644
  	} codec;
  };
  
-@@ -267,6 +280,13 @@ struct cedrus_ctx {
- 		struct {
- 			unsigned int	subsampling;
+@@ -274,6 +287,13 @@
+ 			dma_addr_t	chroma_buf_dma;
+ 			size_t		chroma_buf_size;
  		} jpeg;
 +		struct {
 +			void		*mb_info_buf;
@@ -201,7 +198,7 @@ index 28caf9016..5c927a0c7 100644
  	} codec;
  };
  
-@@ -357,6 +377,7 @@ extern struct cedrus_dec_ops cedrus_dec_ops_vc1;
+@@ -365,6 +385,7 @@
  extern struct cedrus_dec_ops cedrus_dec_ops_mpeg4;
  extern struct cedrus_dec_ops cedrus_dec_ops_avs2;
  extern struct cedrus_dec_ops cedrus_dec_ops_jpeg;
@@ -211,7 +208,6 @@ index 28caf9016..5c927a0c7 100644
  {
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_avs.c b/drivers/staging/media/sunxi/cedrus/cedrus_avs.c
 new file mode 100644
-index 000000000..340f84eb8
 --- /dev/null
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_avs.c
 @@ -0,0 +1,446 @@
@@ -662,10 +658,9 @@ index 000000000..340f84eb8
 +	.trigger	= cedrus_avs_trigger,
 +};
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-index 5346c6f48..7942d49f3 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-@@ -159,6 +159,15 @@ void cedrus_device_run(void *priv)
+@@ -160,6 +160,15 @@
  			cedrus_find_control_data(ctx, V4L2_CID_STATELESS_AVS2_ALF);
  		break;
  
@@ -681,7 +676,7 @@ index 5346c6f48..7942d49f3 100644
  	default:
  		break;
  	}
-@@ -174,14 +183,18 @@ void cedrus_device_run(void *priv)
+@@ -175,14 +184,18 @@
  	 * library does whenever it sets up a decoder; every job programs all
  	 * the registers and SRAM it uses. AVS2 shares the H.265 engine slot
  	 * in another decoder mode (bits 31:30 of register 0x04) and is reset
@@ -703,10 +698,9 @@ index 5346c6f48..7942d49f3 100644
  	dev->last_src_pixelformat = ctx->src_fmt.pixelformat;
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-index 0366c87ee..08edea898 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -56,9 +56,10 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
+@@ -57,9 +57,10 @@
  		reg |= VE_MODE_DEC_MPEG;
  		break;
  
@@ -719,7 +713,6 @@ index 0366c87ee..08edea898 100644
  		break;
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
-index b4b1be3b9..dc2ff8c92 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
 @@ -959,6 +959,94 @@
@@ -818,22 +811,21 @@ index b4b1be3b9..dc2ff8c92 100644
  #define VE_ISP_INPUT_STRIDE		0xa04
  #define VE_ISP_CTRL			0xa08
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-index b7aa7872d..ade3ae05b 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-@@ -65,6 +65,11 @@ static struct cedrus_format cedrus_formats[] = {
- 		.directions	= CEDRUS_DECODE_SRC,
+@@ -71,6 +71,11 @@
  		.capabilities	= CEDRUS_CAPABILITY_AVS2_DEC,
  	},
-+	{
+ 	{
 +		.pixelformat	= V4L2_PIX_FMT_AVS_FRAME,
 +		.directions	= CEDRUS_DECODE_SRC,
 +		.capabilities	= CEDRUS_CAPABILITY_AVS_DEC,
 +	},
- 	{
++	{
  		.pixelformat	= V4L2_PIX_FMT_P010,
  		.directions	= CEDRUS_DECODE_DST,
-@@ -209,6 +214,12 @@ void cedrus_max_size(struct cedrus_dev *dev, u32 src_pixelformat,
+ 		.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+@@ -214,6 +219,12 @@
  		*width = dev->h265_max_width;
  		*height = dev->h265_max_height;
  	}
@@ -846,7 +838,7 @@ index b7aa7872d..ade3ae05b 100644
  }
  
  void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
-@@ -236,6 +247,7 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
+@@ -242,6 +253,7 @@
  	case V4L2_PIX_FMT_H263_SLICE:
  	case V4L2_PIX_FMT_SPK_SLICE:
  	case V4L2_PIX_FMT_AVS2_FRAME:
@@ -854,7 +846,7 @@ index b7aa7872d..ade3ae05b 100644
  	case V4L2_PIX_FMT_JPEG:
  		/* Zero bytes per line for encoded source. */
  		bytesperline = 0;
-@@ -555,6 +567,9 @@ static int cedrus_s_fmt_vid_out_p(struct cedrus_ctx *ctx,
+@@ -562,6 +574,9 @@
  	case V4L2_PIX_FMT_AVS2_FRAME:
  		ctx->current_codec = &cedrus_dec_ops_avs2;
  		break;
@@ -865,10 +857,9 @@ index b7aa7872d..ade3ae05b 100644
  		ctx->current_codec = &cedrus_dec_ops_vc1;
  		break;
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.h b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
-index 93b597071..e8dd6bd5a 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
-@@ -28,6 +28,8 @@ struct cedrus_format {
+@@ -28,6 +28,8 @@
  #define CEDRUS_MIN_HEIGHT	16U
  #define CEDRUS_MAX_WIDTH	4096U
  #define CEDRUS_MAX_HEIGHT	2304U
