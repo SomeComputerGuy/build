@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:41:43 +0000
+Subject: [PATCH] vt: initialise the SAK work of every console once
+
+vc_allocate() calls INIT_WORK() on vc_cons[].SAK_work each time a
+console is allocated. vc_deallocate() does not cancel the work, so a
+SAK that is still queued when its console is deallocated and allocated
+again has its work item initialised while it is on the workqueue list.
+
+The work lives in the static vc_cons[] and vc_SAK() copes with a
+console that is gone. Initialise all of them in con_init() and nowhere
+else.
+
+Fixes: c2c88f109eeb ("[PATCH] Initialise SAK member for each virtual console to prevent oops")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/tty/vt/vt.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
+index 36c6312..fc77d1e 100644
+--- a/drivers/tty/vt/vt.c
++++ b/drivers/tty/vt/vt.c
+@@ -1106,7 +1106,6 @@ int vc_allocate(unsigned int currcons)	/* return 0 on success */
+ 	vc_cons[currcons].d = vc;
+ 	tty_port_init(&vc->port);
+ 	vc->port.ops = &vc_port_ops;
+-	INIT_WORK(&vc_cons[currcons].SAK_work, vc_SAK);
+ 
+ 	visual_init(vc, currcons, true);
+ 
+@@ -3854,6 +3853,9 @@ static int __init con_init(void)
+ 
+ 	console_lock();
+ 
++	for (i = 0; i < MAX_NR_CONSOLES; i++)
++		INIT_WORK(&vc_cons[i].SAK_work, vc_SAK);
++
+ 	if (!conswitchp)
+ 		conswitchp = &dummy_con;
+ 	display_desc = conswitchp->con_startup();
+@@ -3887,7 +3889,6 @@ static int __init con_init(void)
+ 	for (currcons = 0; currcons < MIN_NR_CONSOLES; currcons++) {
+ 		vc_cons[currcons].d = vc = kzalloc_obj(struct vc_data,
+ 						       GFP_NOWAIT);
+-		INIT_WORK(&vc_cons[currcons].SAK_work, vc_SAK);
+ 		tty_port_init(&vc->port);
+ 		visual_init(vc, currcons, true);
+ 		/* Assuming vc->vc_{cols,rows,screenbuf_size} are sane here. */
