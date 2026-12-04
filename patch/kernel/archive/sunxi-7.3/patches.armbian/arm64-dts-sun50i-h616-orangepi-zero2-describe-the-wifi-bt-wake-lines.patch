@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:00:00 +0000
+Subject: arm64: dts: allwinner: h616: orangepi-zero2: describe the WiFi/BT
+ wake lines
+
+The schematic wires three wake lines between the SoC and the UWE5622
+module: WL-WAKE-AP on PG15, BT-WAKE-AP on PG16 and AP-WAKE-BT on PG17.
+The vendor device tree has them as wlan_hostwake, bt_hostwake and
+bt_wake. None is described here, so neither WLAN nor Bluetooth can wake
+the board from suspend.
+
+Add the SDIO function node with the two host wake interrupts and the
+Bluetooth wake GPIO. The module pulses a host wake line high.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
+index 111111111111..222222222222 100644
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
+@@ -52,6 +52,15 @@
+ 	sd-uhs-sdr50;
+ 	sd-uhs-ddr50;
+ 	sd-uhs-sdr104;
++
++	wifi@1 {
++		reg = <1>;
++		interrupt-parent = <&pio>;
++		interrupts = <6 15 IRQ_TYPE_EDGE_RISING>, /* PG15 WL-WAKE-AP */
++			     <6 16 IRQ_TYPE_EDGE_RISING>; /* PG16 BT-WAKE-AP */
++		interrupt-names = "host-wake", "bt-host-wake";
++		device-wakeup-gpios = <&pio 6 17 GPIO_ACTIVE_HIGH>; /* PG17 AP-WAKE-BT */
++	};
+ };
+ 
+ &r_rsb {
+-- 
+Armbian
+

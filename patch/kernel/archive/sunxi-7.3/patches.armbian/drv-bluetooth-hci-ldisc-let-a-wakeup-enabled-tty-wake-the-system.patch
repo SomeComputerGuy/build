@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:00:00 +0000
+Subject: Bluetooth: hci_ldisc: let a wakeup-enabled tty wake the system
+
+A controller attached through the line discipline has no wakeup
+callback, so the core treats it as unable to wake the host: on suspend
+it drops every connection and turns scanning off, and no remote device
+can wake the system. hci_serdev assumes its controllers can.
+
+Report the controller as a wakeup source when wakeup is enabled on the
+tty device. That is the condition under which a tty keeps running
+across suspend.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/bluetooth/hci_ldisc.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_ldisc.c b/drivers/bluetooth/hci_ldisc.c
+index 111111111111..222222222222 100644
+--- a/drivers/bluetooth/hci_ldisc.c
++++ b/drivers/bluetooth/hci_ldisc.c
+@@ -673,6 +673,13 @@ static void hci_uart_tty_receive(struct
+ 	tty_unthrottle(tty);
+ }
+ 
++static bool hci_uart_wakeup(struct hci_dev *hdev)
++{
++	struct hci_uart *hu = hci_get_drvdata(hdev);
++
++	return hu->tty->dev && device_may_wakeup(hu->tty->dev);
++}
++
+ static int hci_uart_register_dev(struct hci_uart *hu)
+ {
+ 	struct hci_dev *hdev;
+@@ -704,6 +711,7 @@ static int hci_uart_register_dev(struct
+ 	hdev->flush = hci_uart_flush;
+ 	hdev->send  = hci_uart_send_frame;
+ 	hdev->setup = hci_uart_setup;
++	hdev->wakeup = hci_uart_wakeup;
+ 	SET_HCIDEV_DEV(hdev, hu->tty->dev);
+ 
+ 	// Set the broken Park link status quirk, specific for spreadtrum (sprd)
+-- 
+Armbian
+
