@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 15:00:00 +0000
+Subject: watchdog: sunxi_wdt: stop the watchdog across system suspend
+
+The driver has no suspend callbacks, so a watchdog that user space keeps
+alive goes on counting while the system sleeps. Nothing can ping it
+there, and it resets the board at most 16 s into the suspend.
+
+Stop a running watchdog in the suspend callback and start it again, with
+its timeout, on resume.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/watchdog/sunxi_wdt.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/watchdog/sunxi_wdt.c b/drivers/watchdog/sunxi_wdt.c
+index 111111111111..222222222222 100644
+--- a/drivers/watchdog/sunxi_wdt.c
++++ b/drivers/watchdog/sunxi_wdt.c
+@@ -19,6 +19,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/types.h>
+ #include <linux/watchdog.h>
+ 
+@@ -331,6 +332,8 @@ static int sunxi_wdt_probe(struct platform_device *pdev)
+ 		set_bit(WDOG_HW_RUNNING, &sunxi_wdt->wdt_dev.status);
+ 	}
+ 
++	platform_set_drvdata(pdev, sunxi_wdt);
++
+ 	watchdog_stop_on_reboot(&sunxi_wdt->wdt_dev);
+ 	err = devm_watchdog_register_device(dev, &sunxi_wdt->wdt_dev);
+ 	if (unlikely(err))
+@@ -342,11 +345,40 @@ static int sunxi_wdt_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static bool sunxi_wdt_in_use(struct watchdog_device *wdt_dev)
++{
++	return watchdog_active(wdt_dev) || watchdog_hw_running(wdt_dev);
++}
++
++static int sunxi_wdt_suspend(struct device *dev)
++{
++	struct sunxi_wdt_dev *sunxi_wdt = dev_get_drvdata(dev);
++
++	if (sunxi_wdt_in_use(&sunxi_wdt->wdt_dev))
++		sunxi_wdt_stop(&sunxi_wdt->wdt_dev);
++
++	return 0;
++}
++
++static int sunxi_wdt_resume(struct device *dev)
++{
++	struct sunxi_wdt_dev *sunxi_wdt = dev_get_drvdata(dev);
++
++	if (sunxi_wdt_in_use(&sunxi_wdt->wdt_dev))
++		return sunxi_wdt_start(&sunxi_wdt->wdt_dev);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sunxi_wdt_pm_ops, sunxi_wdt_suspend,
++				sunxi_wdt_resume);
++
+ static struct platform_driver sunxi_wdt_driver = {
+ 	.probe		= sunxi_wdt_probe,
+ 	.driver		= {
+ 		.name		= DRV_NAME,
+ 		.of_match_table	= sunxi_wdt_dt_ids,
++		.pm		= pm_sleep_ptr(&sunxi_wdt_pm_ops),
+ 	},
+ };
+ 
+-- 
+Armbian
+
