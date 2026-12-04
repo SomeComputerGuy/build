@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:32:14 +0000
+Subject: [PATCH 2/3] media: v4l2-jpeg: check the segment length for 16-bit
+ quantization tables
+
+The table loop only makes sure that 65 bytes are left in the segment,
+but a table with 16-bit elements takes 129. Such a table at the end of
+a short segment is read past the end of the segment.
+
+Fixes: 50733b5b9102 ("media: add v4l2 JPEG helpers")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/media/v4l2-core/v4l2-jpeg.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/v4l2-core/v4l2-jpeg.c b/drivers/media/v4l2-core/v4l2-jpeg.c
+index ee2b4d91d608..f900e29f9a84 100644
+--- a/drivers/media/v4l2-core/v4l2-jpeg.c
++++ b/drivers/media/v4l2-core/v4l2-jpeg.c
+@@ -453,6 +453,9 @@ static int jpeg_parse_quantization_tables(struct jpeg_stream *stream,
+ 		if (tq > 3)
+ 			return -EINVAL;
+ 
++		if (len < (pq ? 129 : 65))
++			return -EINVAL;
++
+ 		/* quantization table element */
+ 		qk = stream->curr;
+ 		ret = jpeg_skip(stream, pq ? 128 : 64);
