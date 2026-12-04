@@ -23,7 +23,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #include <linux/dma-mapping.h>
  #include <linux/interrupt.h>
  #include <linux/io.h>
-@@ -1144,6 +1145,128 @@
+@@ -1144,6 +1145,127 @@
  	.device_run	= g2d_device_run,
  };
  
@@ -73,9 +73,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	p = clk_hw_get_clk(phw, "g2d-selftest");
 +	if (IS_ERR(p))
 +		return PTR_ERR(p);
++	/* no rate request: the mux would pick the first parent again */
 +	ret = clk_set_parent(dev->mod_clk, p);
-+	if (!ret)
-+		ret = clk_set_rate(dev->mod_clk, G2D_CLK_RATE);
 +	clk_put(p);
 +
 +	return ret;
@@ -152,7 +151,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int g2d_runtime_resume(struct device *device)
  {
  	struct g2d_dev *dev = dev_get_drvdata(device);
-@@ -1292,7 +1415,10 @@
+@@ -1292,7 +1414,10 @@
  		goto err_pm;
  	v4l2_info(&dev->v4l2_dev, "G2D IP version %08x, module clock %lu Hz\n",
  		  g2d_read(dev, G2D_TOP_IP_VERSION), clk_get_rate(dev->mod_clk));
