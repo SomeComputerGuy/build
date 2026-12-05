@@ -1,0 +1,48 @@
+From 212f084fbd7ad3ea9bc4da1bde824057da2f0589 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:16:19 +0000
+Subject: [PATCH] TEST ONLY es156: net: stmmac: Do not set an RX buffer 2 size in normal descriptors (rbs2 f4c651a499b6)
+
+---
+ drivers/net/ethernet/stmicro/stmmac/descs_com.h | 10 +---------
+ drivers/net/ethernet/stmicro/stmmac/norm_desc.c |  2 +-
+ 2 files changed, 2 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/descs_com.h b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+index c6e9dcc..5904b8c 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/descs_com.h
++++ b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+@@ -55,16 +55,8 @@ static inline void enh_set_tx_desc_len_on_ring(struct dma_desc *p, int len)
+ }
+ 
+ /* Normal descriptors */
+-static inline void ndesc_rx_set_on_ring(struct dma_desc *p, int end, int bfsize)
++static inline void ndesc_rx_set_on_ring(struct dma_desc *p, int end)
+ {
+-	if (bfsize >= BUF_SIZE_2KiB) {
+-		int bfsize2;
+-
+-		bfsize2 = min(bfsize - BUF_SIZE_2KiB + 1, BUF_SIZE_2KiB - 1);
+-		p->des1 |= cpu_to_le32(FIELD_PREP(RDES1_BUFFER2_SIZE_MASK,
+-						  bfsize2));
+-	}
+-
+ 	if (end)
+ 		p->des1 |= cpu_to_le32(RDES1_END_RING);
+ }
+diff --git a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
+index b50d25b..6020230 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
++++ b/drivers/net/ethernet/stmicro/stmmac/norm_desc.c
+@@ -126,7 +126,7 @@ static void ndesc_init_rx_desc(struct dma_desc *p, int disable_rx_ic,
+ 	if (descriptor_mode == STMMAC_CHAIN_MODE)
+ 		ndesc_rx_set_on_chain(p, end);
+ 	else
+-		ndesc_rx_set_on_ring(p, end, bfsize);
++		ndesc_rx_set_on_ring(p, end);
+ 
+ 	if (disable_rx_ic)
+ 		p->des1 |= cpu_to_le32(RDES1_DISABLE_IC);
+-- 
+2.55.0
+

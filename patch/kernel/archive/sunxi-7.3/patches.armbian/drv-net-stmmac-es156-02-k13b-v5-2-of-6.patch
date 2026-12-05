@@ -1,0 +1,95 @@
+From 19cc02074bd9e36175ad0a6b0ddd7a422ec4fc13 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:15:55 +0000
+Subject: [PATCH] TEST ONLY es156: net: stmmac: dwmac-sun8i: Get the EPHY clock and reset before the MAC probe (k13b v5 18f9c6094316 on c156)
+
+---
+ .../net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 27 ++++++++++---------
+ 1 file changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index be321b7..bc66958 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -956,16 +956,15 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+ }
+ 
+ /* Search in mdio-mux node for internal PHY node and get its clk/reset */
+-static int get_ephy_nodes(struct stmmac_priv *priv)
++static int get_ephy_nodes(struct device *dev, struct sunxi_priv_data *gmac)
+ {
+-	struct sunxi_priv_data *gmac = priv->plat->bsp_priv;
+ 	struct device_node *mdio_internal;
+ 	struct device_node *mdio_mux;
+ 	int ret;
+ 
+-	mdio_mux = of_get_child_by_name(priv->device->of_node, "mdio-mux");
++	mdio_mux = of_get_child_by_name(dev->of_node, "mdio-mux");
+ 	if (!mdio_mux) {
+-		dev_err(priv->device, "Cannot get mdio-mux node\n");
++		dev_err(dev, "Cannot get mdio-mux node\n");
+ 		return -ENODEV;
+ 	}
+ 
+@@ -973,7 +972,7 @@ static int get_ephy_nodes(struct stmmac_priv *priv)
+ 						"allwinner,sun8i-h3-mdio-internal");
+ 	of_node_put(mdio_mux);
+ 	if (!mdio_internal) {
+-		dev_err(priv->device, "Cannot get internal_mdio node\n");
++		dev_err(dev, "Cannot get internal_mdio node\n");
+ 		return -ENODEV;
+ 	}
+ 
+@@ -1001,7 +1000,7 @@ static int get_ephy_nodes(struct stmmac_priv *priv)
+ 			gmac->rst_ephy = NULL;
+ 		}
+ 		gmac->ephy_clk = ephy_clk;
+-		dev_info(priv->device, "Found internal PHY node\n");
++		dev_info(dev, "Found internal PHY node\n");
+ 		of_node_put(mdio_internal);
+ 		return 0;
+ 	}
+@@ -1450,9 +1449,15 @@ static int sun8i_dwmac_probe(struct platform_device *pdev)
+ 		plat_dat->maxmtu = EMAC_MAX_MTU(EMAC_TX_FIFO_SIZE);
+ 	}
+ 
++	if (gmac->variant->soc_has_internal_phy) {
++		ret = get_ephy_nodes(dev, gmac);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = sun8i_dwmac_set_syscon(&pdev->dev, plat_dat);
+ 	if (ret)
+-		return ret;
++		goto dwmac_ephy;
+ 
+ 	ret = stmmac_pltfr_probe(pdev, plat_dat, &stmmac_res);
+ 	if (ret)
+@@ -1471,9 +1476,6 @@ static int sun8i_dwmac_probe(struct platform_device *pdev)
+ 	 * so after stmmac_dvr_probe()
+ 	 */
+ 	if (gmac->variant->soc_has_internal_phy) {
+-		ret = get_ephy_nodes(priv);
+-		if (ret)
+-			goto dwmac_remove;
+ 		ret = sun8i_dwmac_register_mdio_mux(priv);
+ 		if (ret) {
+ 			dev_err(&pdev->dev, "Failed to register mux\n");
+@@ -1488,10 +1490,11 @@ static int sun8i_dwmac_probe(struct platform_device *pdev)
+ dwmac_remove:
+ 	pm_runtime_put_noidle(&pdev->dev);
+ 	stmmac_pltfr_remove(pdev);
+-	reset_control_put(gmac->rst_ephy);
+-	clk_put(gmac->ephy_clk);
+ dwmac_syscon:
+ 	sun8i_dwmac_unset_syscon(gmac);
++dwmac_ephy:
++	reset_control_put(gmac->rst_ephy);
++	clk_put(gmac->ephy_clk);
+ 
+ 	return ret;
+ }
+-- 
+2.55.0
+

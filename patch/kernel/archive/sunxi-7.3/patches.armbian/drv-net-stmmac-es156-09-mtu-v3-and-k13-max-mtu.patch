@@ -1,0 +1,76 @@
+From 889bdc0be95803c47ebd032157c6af86fc7437ce Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:17:49 +0000
+Subject: [PATCH] TEST ONLY es156: stmmac MTU v3 (d15a1a5b447f) + k13 b4 (e3cf1d79c4e2) max MTU and RX span check
+
+---
+ .../net/ethernet/stmicro/stmmac/stmmac_main.c | 31 ++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+index 5e5126a..1cc2469 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -1747,6 +1747,22 @@ static unsigned int stmmac_rx_offset(struct stmmac_priv *priv)
+ 	return NET_SKB_PAD + NET_IP_ALIGN;
+ }
+ 
++/* Ring mode does not split TX buffers, and its multi-descriptor RX is
++ * untested. Chain mode cannot span RX buffers with NET_IP_ALIGN. In both,
++ * keep a normal descriptor frame within one RX buffer. The DMA writes
++ * whole bus words of up to 16 bytes, from the word that holds the NET_IP_ALIGN
++ * offset. Type-1 checksum engines append two bytes.
++ */
++static int stmmac_ndesc_max_mtu(struct stmmac_priv *priv)
++{
++	int len = BUF_SIZE_NDESC - NET_IP_ALIGN;
++
++	if (priv->plat->rx_coe == STMMAC_RX_COE_TYPE1)
++		len -= 2;
++
++	return len - ETH_HLEN - 2 * VLAN_HLEN - ETH_FCS_LEN;
++}
++
+ static int stmmac_set_bfsize(int len)
+ {
+ 	int ret;
+@@ -5719,6 +5735,12 @@ static bool stmmac_rx_refill(struct stmmac_priv *priv, u32 queue)
+ 	return dirty < 0;
+ }
+ 
++/* A frame may span normal descriptors only if RX buffers start on a bus word */
++static bool stmmac_rx_can_span(struct stmmac_priv *priv)
++{
++	return priv->hw->desc != &ndesc_ops || !(stmmac_rx_offset(priv) % 16);
++}
++
+ static unsigned int stmmac_rx_buf1_len(struct stmmac_priv *priv,
+ 				       struct dma_desc *p,
+ 				       int status, unsigned int len)
+@@ -6406,6 +6428,11 @@ read_again:
+ 
+ 		in_progress = status & rx_not_ls;
+ 
++		if (unlikely((status & rx_not_ls) && !stmmac_rx_can_span(priv))) {
++			priv->xstats.rx_length++;
++			status |= discard_frame;
++		}
++
+ 		if (priv->extend_desc) {
+ 			/* Read the extended status after the own bit */
+ 			dma_rmb();
+@@ -8718,8 +8745,10 @@ static int __stmmac_dvr_probe(struct device *device,
+ 	else if (priv->plat->flags & STMMAC_FLAG_MTU_ABOVE_TXFIFO)
+ 		ndev->max_mtu = BUF_SIZE_16KiB;
+ 	else if (priv->plat->enh_desc || priv->synopsys_id >= DWMAC_CORE_4_00 ||
+-		 priv->descriptor_mode == STMMAC_CHAIN_MODE)
++		 (stmmac_tx_split_bufs(priv) && stmmac_rx_can_span(priv)))
+ 		ndev->max_mtu = JUMBO_LEN;
++	else if (priv->hw->desc == &ndesc_ops)
++		ndev->max_mtu = stmmac_ndesc_max_mtu(priv);
+ 	else
+ 		ndev->max_mtu = SKB_MAX_HEAD(NET_SKB_PAD + NET_IP_ALIGN);
+ 
+-- 
+2.55.0
+

@@ -1,0 +1,46 @@
+From 716b91a8dddea3ad35b4ca9ffd3f2527078ef9ea Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:15:55 +0000
+Subject: [PATCH] TEST ONLY es156: net: stmmac: Balance runtime PM when the probe fails (k13b v5 ead200dacaf8 on c156)
+
+---
+ drivers/net/ethernet/stmicro/stmmac/stmmac_main.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+index 0da12cd..ef42018 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -8438,6 +8438,7 @@ static int __stmmac_dvr_probe(struct device *device,
+ 			      struct stmmac_resources *res)
+ {
+ 	struct net_device *ndev = NULL;
++	bool rpm_enabled = false;
+ 	struct stmmac_priv *priv;
+ 	int i, ret = 0;
+ 	u8 rxq;
+@@ -8686,8 +8687,10 @@ static int __stmmac_dvr_probe(struct device *device,
+ 
+ 	pm_runtime_get_noresume(device);
+ 	pm_runtime_set_active(device);
+-	if (!pm_runtime_enabled(device))
++	if (!pm_runtime_enabled(device)) {
+ 		pm_runtime_enable(device);
++		rpm_enabled = true;
++	}
+ 
+ 	ret = stmmac_mdio_register(ndev);
+ 	if (ret < 0) {
+@@ -8741,6 +8744,9 @@ error_phy_setup:
+ error_pcs_setup:
+ 	stmmac_mdio_unregister(ndev);
+ error_mdio_register:
++	if (rpm_enabled)
++		pm_runtime_disable(device);
++	pm_runtime_put_noidle(device);
+ 	stmmac_napi_del(ndev);
+ error_hw_init:
+ 	destroy_workqueue(priv->wq);
+-- 
+2.55.0
+

@@ -1,0 +1,58 @@
+From 668a66b8bdcd95f1a8b9255e31b9a210d5948a9c Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:15:47 +0000
+Subject: [PATCH] TEST ONLY es156: net: stmmac: dwmac-sun8i: Put the EPHY clock and reset after the MAC (k13b v5 7ec69cca68d3 on c156)
+
+---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 15 ++++++---------
+ 1 file changed, 6 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index b870a85..be321b7 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -1477,7 +1477,7 @@ static int sun8i_dwmac_probe(struct platform_device *pdev)
+ 		ret = sun8i_dwmac_register_mdio_mux(priv);
+ 		if (ret) {
+ 			dev_err(&pdev->dev, "Failed to register mux\n");
+-			goto dwmac_mux;
++			goto dwmac_remove;
+ 		}
+ 	}
+ 
+@@ -1485,12 +1485,11 @@ static int sun8i_dwmac_probe(struct platform_device *pdev)
+ 
+ 	return 0;
+ 
+-dwmac_mux:
+-	reset_control_put(gmac->rst_ephy);
+-	clk_put(gmac->ephy_clk);
+ dwmac_remove:
+ 	pm_runtime_put_noidle(&pdev->dev);
+ 	stmmac_pltfr_remove(pdev);
++	reset_control_put(gmac->rst_ephy);
++	clk_put(gmac->ephy_clk);
+ dwmac_syscon:
+ 	sun8i_dwmac_unset_syscon(gmac);
+ 
+@@ -1503,14 +1502,12 @@ static void sun8i_dwmac_remove(struct platform_device *pdev)
+ 	struct stmmac_priv *priv = netdev_priv(ndev);
+ 	struct sunxi_priv_data *gmac = priv->plat->bsp_priv;
+ 
+-	if (gmac->variant->soc_has_internal_phy) {
++	if (gmac->variant->soc_has_internal_phy)
+ 		mdio_mux_uninit(gmac->mux_handle);
+-		sun8i_dwmac_unpower_internal_phy(gmac);
+-		reset_control_put(gmac->rst_ephy);
+-		clk_put(gmac->ephy_clk);
+-	}
+ 
+ 	stmmac_pltfr_remove(pdev);
++	reset_control_put(gmac->rst_ephy);
++	clk_put(gmac->ephy_clk);
+ 	sun8i_dwmac_unset_syscon(gmac);
+ }
+ 
+-- 
+2.55.0
+

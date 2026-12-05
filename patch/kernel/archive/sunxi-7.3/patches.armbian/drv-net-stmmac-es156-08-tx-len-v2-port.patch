@@ -1,0 +1,267 @@
+From 85207474c92b00691b57c006aca29babd6edf6f6 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 09:17:33 +0000
+Subject: [PATCH] TEST ONLY es156: stmmac-ndesc-tx-len v2 (13e787a93ff2) on the k13v3 split of c156
+
+---
+ .../net/ethernet/stmicro/stmmac/chain_mode.c  |  14 ++-
+ .../net/ethernet/stmicro/stmmac/ring_mode.c   |   5 +-
+ drivers/net/ethernet/stmicro/stmmac/stmmac.h  |   2 +
+ .../net/ethernet/stmicro/stmmac/stmmac_main.c | 117 +++++++++++++-----
+ 4 files changed, 107 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/chain_mode.c b/drivers/net/ethernet/stmicro/stmmac/chain_mode.c
+index c7605cd..edef8bf 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/chain_mode.c
++++ b/drivers/net/ethernet/stmicro/stmmac/chain_mode.c
+@@ -45,6 +45,8 @@ static int jumbo_frm(struct stmmac_tx_queue *tx_q, struct sk_buff *skb,
+ 		return -1;
+ 	tx_q->tx_skbuff_dma[entry].buf = des2;
+ 	tx_q->tx_skbuff_dma[entry].len = buf_len;
++	tx_q->tx_skbuff_dma[entry].map_as_page = false;
++	tx_q->tx_skbuff_dma[entry].buf_type = STMMAC_TXBUF_T_SKB;
+ 	/* do not close the descriptor and do not set own bit */
+ 	stmmac_prepare_tx_desc(priv, desc, 1, buf_len, csum, STMMAC_CHAIN_MODE,
+ 			0, false, skb->len);
+@@ -60,9 +62,11 @@ static int jumbo_frm(struct stmmac_tx_queue *tx_q, struct sk_buff *skb,
+ 					      bmax, DMA_TO_DEVICE);
+ 			desc->des2 = cpu_to_le32(lower_32_bits(des2));
+ 			if (dma_mapping_error(priv->device, des2))
+-				return -1;
++				goto err_unwind;
+ 			tx_q->tx_skbuff_dma[entry].buf = des2;
+ 			tx_q->tx_skbuff_dma[entry].len = bmax;
++			tx_q->tx_skbuff_dma[entry].map_as_page = false;
++			tx_q->tx_skbuff_dma[entry].buf_type = STMMAC_TXBUF_T_SKB;
+ 			stmmac_prepare_tx_desc(priv, desc, 0, bmax, csum,
+ 					STMMAC_CHAIN_MODE, 1, false, skb->len);
+ 			len -= bmax;
+@@ -73,9 +77,11 @@ static int jumbo_frm(struct stmmac_tx_queue *tx_q, struct sk_buff *skb,
+ 					      DMA_TO_DEVICE);
+ 			desc->des2 = cpu_to_le32(lower_32_bits(des2));
+ 			if (dma_mapping_error(priv->device, des2))
+-				return -1;
++				goto err_unwind;
+ 			tx_q->tx_skbuff_dma[entry].buf = des2;
+ 			tx_q->tx_skbuff_dma[entry].len = len;
++			tx_q->tx_skbuff_dma[entry].map_as_page = false;
++			tx_q->tx_skbuff_dma[entry].buf_type = STMMAC_TXBUF_T_SKB;
+ 			/* last descriptor of the frame unless fragments follow */
+ 			stmmac_prepare_tx_desc(priv, desc, 0, len, csum,
+ 					STMMAC_CHAIN_MODE, 1,
+@@ -87,6 +93,10 @@ static int jumbo_frm(struct stmmac_tx_queue *tx_q, struct sk_buff *skb,
+ 	tx_q->cur_tx = entry;
+ 
+ 	return entry;
++
++err_unwind:
++	stmmac_tx_unwind(priv, tx_q->queue_index, tx_q->cur_tx, entry);
++	return -1;
+ }
+ 
+ static bool is_jumbo_frm(unsigned int len, bool enh_desc)
+diff --git a/drivers/net/ethernet/stmicro/stmmac/ring_mode.c b/drivers/net/ethernet/stmicro/stmmac/ring_mode.c
+index d2f0c32..72f7043 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/ring_mode.c
++++ b/drivers/net/ethernet/stmicro/stmmac/ring_mode.c
+@@ -62,8 +62,11 @@ static int jumbo_frm(struct stmmac_tx_queue *tx_q, struct sk_buff *skb,
+ 		des2 = dma_map_single(priv->device, skb->data + bmax, len,
+ 				      DMA_TO_DEVICE);
+ 		desc->des2 = cpu_to_le32(lower_32_bits(des2));
+-		if (dma_mapping_error(priv->device, des2))
++		if (dma_mapping_error(priv->device, des2)) {
++			stmmac_tx_unwind(priv, tx_q->queue_index, tx_q->cur_tx,
++					 entry);
+ 			return -1;
++		}
+ 		tx_q->tx_skbuff_dma[entry].buf = des2;
+ 		tx_q->tx_skbuff_dma[entry].len = len;
+ 		tx_q->tx_skbuff_dma[entry].is_jumbo = true;
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac.h b/drivers/net/ethernet/stmicro/stmmac/stmmac.h
+index 85cf656..cd3d9f5 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac.h
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac.h
+@@ -433,6 +433,8 @@ int stmmac_dvr_probe(struct device *device,
+ 		     struct plat_stmmacenet_data *plat_dat,
+ 		     struct stmmac_resources *res);
+ int stmmac_reinit_queues(struct net_device *dev, u8 rx_cnt, u8 tx_cnt);
++void stmmac_tx_unwind(struct stmmac_priv *priv, u32 queue, unsigned int entry,
++		      unsigned int end);
+ int stmmac_reinit_ringparam(struct net_device *dev, u32 rx_size, u32 tx_size);
+ int stmmac_set_clk_tx_rate(void *bsp_priv, struct clk *clk_tx_i,
+ 			   phy_interface_t interface, int speed);
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+index c520fcf..5e5126a 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -2269,37 +2269,68 @@ static unsigned int stmmac_tx_max_descs(struct stmmac_priv *priv)
+ 	return DIV_ROUND_UP(len, stmmac_test_ndesc_bmax) + MAX_SKB_FRAGS + 1;
+ }
+ 
+-/* Normal descriptors in chain mode: give back the @n descriptors from @first
+- * that stmmac_xmit() filled for a frame it then failed to map, as if it had
+- * never been queued. Entries of XDP_TX frames keep their page pool address.
++/* Give back the descriptors from @entry up to @end that stmmac_xmit() filled
++ * for a frame it then failed to map, as if it had never been queued.
+  */
+-static void stmmac_tx_unwind(struct stmmac_priv *priv,
+-			     struct stmmac_tx_queue *tx_q, unsigned int first,
+-			     unsigned int n)
++void stmmac_tx_unwind(struct stmmac_priv *priv, u32 queue, unsigned int entry,
++		      unsigned int end)
+ {
+-	unsigned int entry = first;
+-
+-	while (n--) {
+-		struct stmmac_tx_info *t = &tx_q->tx_skbuff_dma[entry];
++	struct stmmac_tx_queue *tx_q = &priv->dma_conf.tx_queue[queue];
+ 
+-		if (t->buf && t->buf_type != STMMAC_TXBUF_T_XDP_TX) {
+-			if (t->map_as_page)
+-				dma_unmap_page(priv->device, t->buf, t->len,
+-					       DMA_TO_DEVICE);
+-			else
+-				dma_unmap_single(priv->device, t->buf, t->len,
+-						 DMA_TO_DEVICE);
+-		}
+-		t->buf = 0;
+-		t->len = 0;
+-		t->map_as_page = false;
+-		t->last_segment = false;
+-		tx_q->tx_skbuff[entry] = NULL;
++	while (entry != end) {
+ 		stmmac_release_tx_desc(priv, stmmac_get_tx_desc(priv, tx_q, entry),
+ 				       priv->descriptor_mode);
++		stmmac_free_tx_buffer(priv, &priv->dma_conf, queue, entry);
+ 		entry = STMMAC_NEXT_ENTRY(entry, priv->dma_conf.dma_tx_size);
+ 	}
+-	tx_q->cur_tx = first;
++}
++
++static bool stmmac_ndesc_buf_too_long(struct stmmac_priv *priv,
++				      unsigned int len)
++{
++	return priv->hw->desc == &ndesc_ops &&
++	       len > FIELD_MAX(TDES1_BUFFER1_SIZE_MASK);
++}
++
++/* Ring mode does not split buffers for the 11-bit size of normal descriptors */
++static bool stmmac_ndesc_tx_too_long(struct stmmac_priv *priv,
++				     struct sk_buff *skb)
++{
++	unsigned int i;
++
++	if (stmmac_tx_split_bufs(priv))
++		return false;
++
++	if (stmmac_ndesc_buf_too_long(priv, skb_headlen(skb)))
++		return true;
++
++	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++) {
++		const skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
++
++		if (stmmac_ndesc_buf_too_long(priv, skb_frag_size(frag)))
++			return true;
++	}
++
++	return false;
++}
++
++/* Only the head of an skb is split over the buffers of enhanced descriptors */
++static bool stmmac_enh_frag_too_long(struct stmmac_priv *priv,
++				     struct sk_buff *skb)
++{
++	unsigned int i, max;
++
++	if (priv->hw->desc != &enh_desc_ops)
++		return false;
++
++	max = priv->descriptor_mode == STMMAC_CHAIN_MODE ? BUF_SIZE_8KiB :
++							   BUF_SIZE_4KiB;
++
++	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++)
++		if (skb_frag_size(&skb_shinfo(skb)->frags[i]) > max)
++			return true;
++
++	return false;
+ }
+ 
+ /**
+@@ -3076,6 +3107,11 @@ static bool stmmac_xdp_xmit_zc(struct stmmac_priv *priv, u32 queue, u32 budget)
+ 			continue;
+ 		}
+ 
++		if (unlikely(stmmac_ndesc_buf_too_long(priv, xdp_desc.len))) {
++			priv->xstats.tx_dropped++;
++			continue;
++		}
++
+ 		tx_desc = stmmac_get_tx_desc(priv, tx_q, entry);
+ 		dma_addr = xsk_buff_raw_get_dma(pool, xdp_desc.addr);
+ 		meta = xsk_buff_get_metadata(pool, xdp_desc.addr,
+@@ -5300,6 +5336,22 @@ static netdev_tx_t stmmac_xmit(struct sk_buff *skb, struct net_device *dev)
+ 		}
+ 	}
+ 
++	if (unlikely(stmmac_ndesc_tx_too_long(priv, skb))) {
++		dev_kfree_skb(skb);
++		priv->xstats.tx_dropped++;
++		return NETDEV_TX_OK;
++	}
++
++	if (unlikely(stmmac_enh_frag_too_long(priv, skb))) {
++		if (skb_linearize(skb)) {
++			dev_kfree_skb(skb);
++			priv->xstats.tx_dropped++;
++			return NETDEV_TX_OK;
++		}
++		nopaged_len = skb_headlen(skb);
++		nfrags = 0;
++	}
++
+ 	if (unlikely(stmmac_tx_avail(priv, queue) < stmmac_tx_descs(priv, skb))) {
+ 		if (!netif_tx_queue_stopped(netdev_get_tx_queue(dev, queue))) {
+ 			netif_tx_stop_queue(netdev_get_tx_queue(priv->dev,
+@@ -5397,7 +5449,7 @@ static netdev_tx_t stmmac_xmit(struct sk_buff *skb, struct net_device *dev)
+ 		dma_addr = skb_frag_dma_map(priv->device, frag, 0, frag_size,
+ 					    DMA_TO_DEVICE);
+ 		if (dma_mapping_error(priv->device, dma_addr))
+-			goto dma_map_err;
++			goto frag_map_err;
+ 
+ 		do {
+ 			len = min(frag_size - off, bmax);
+@@ -5509,11 +5561,17 @@ static netdev_tx_t stmmac_xmit(struct sk_buff *skb, struct net_device *dev)
+ 
+ 	return NETDEV_TX_OK;
+ 
++frag_map_err:
++	/* The descriptors up to @entry hold this frame */
++	entry = STMMAC_NEXT_ENTRY(entry, priv->dma_conf.dma_tx_size);
++	goto unwind;
+ dma_map_err:
++	/* jumbo_frm() gave back what it had filled */
++	entry = first_entry;
++unwind:
+ 	netdev_err(priv->dev, "Tx DMA map failed\n");
+-	if (stmmac_tx_split_bufs(priv))
+-		stmmac_tx_unwind(priv, tx_q, first_entry,
+-				 stmmac_tx_descs(priv, skb));
++	stmmac_tx_unwind(priv, queue, first_entry, entry);
++	tx_q->cur_tx = first_entry;
+ max_sdu_err:
+ 	dev_kfree_skb(skb);
+ 	priv->xstats.tx_dropped++;
+@@ -5756,6 +5814,9 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
+ 		return STMMAC_XDP_CONSUMED;
+ 	}
+ 
++	if (unlikely(stmmac_ndesc_buf_too_long(priv, xdpf->len)))
++		return STMMAC_XDP_CONSUMED;
++
+ 	tx_desc = stmmac_get_tx_desc(priv, tx_q, entry);
+ 	if (dma_map) {
+ 		dma_addr = dma_map_single(priv->device, xdpf->data,
+-- 
+2.55.0
+
