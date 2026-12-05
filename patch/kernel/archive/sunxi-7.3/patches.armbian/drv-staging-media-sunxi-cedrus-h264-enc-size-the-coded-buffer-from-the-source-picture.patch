@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 5 Dec 2026 12:00:00 +0000
+Subject: media: cedrus: h264 enc: size the coded buffer from the source
+ picture
+
+For the H616/H618 encoder by Klebiano, a port of Bootlin's cedrus H.264
+encoder (Paul Kocialkowski).
+
+A CAPTURE format with sizeimage 0, the default at open and what v4l2-ctl
+keeps, gets 1 KiB. Every picture then fills the bitstream buffer, the
+engine stalls and each CAPTURE buffer returns with the error flag:
+v4l2-ctl encodes 30 pictures and writes 0 bytes.
+
+Default sizeimage to the size of the source picture, and compute it again
+when the OUTPUT format changes while no CAPTURE buffers are allocated.
+
+Seen with v4l2-ctl on an H616; not yet run with this fix.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+index bdf5ace..0784b93 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
+@@ -1853,6 +1853,9 @@ static void cedrus_enc_prepare_dst_fmt(struct cedrus_ctx *ctx,
+ 	pix->width = ctx->src_fmt.width;
+ 	pix->height = ctx->src_fmt.height;
+ 	pix->bytesperline = 0;
++	if (!pix->sizeimage)
++		pix->sizeimage = ctx->src_fmt.bytesperline *
++				 ctx->src_fmt.height * 3 / 2;
+ 	pix->sizeimage = max_t(u32, SZ_1K, pix->sizeimage);
+ 	pix->field = V4L2_FIELD_NONE;
+ 	pix->colorspace = ctx->src_fmt.colorspace;
+@@ -1950,6 +1953,8 @@ static int cedrus_enc_s_fmt_out(struct file *file, void *priv,
+ 	cedrus_enc_prepare_src_fmt(&f->fmt.pix);
+ 	ctx->src_fmt = f->fmt.pix;
+ 	cedrus_enc_reset_selection(ctx);
++	if (!vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
++		ctx->dst_fmt.sizeimage = 0;
+ 	cedrus_enc_prepare_dst_fmt(ctx, &ctx->dst_fmt);
+ 
+ 	return 0;
+-- 
+Armbian
+
