@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 02 Dec 2026 00:16:52 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: give the RX DMA priority over the TX DMA
+
+RX and TX DMA run at the same priority (BASIC_CTL1 RX_TX_PRI 0). With
+TCP at line rate in both directions the RX FIFO overflows 3-7 times per
+run although the board sends PAUSE frames. Set RX_TX_PRI (H616 UM 6.5.2)
+so the RX DMA drains the FIFO first.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -219,6 +219,7 @@
+  */
+ #define EMAC_BURSTLEN_DEFAULT		8
+ #define EMAC_BURSTLEN_MAX		32
++#define EMAC_RX_TX_PRI			BIT(1)
+ 
+ /* Used in EMAC_RX_FRM_FLT */
+ #define EMAC_FRM_FLT_RXALL              BIT(0)
+@@ -393,7 +394,8 @@
+ static void sun8i_dwmac_dma_init(void __iomem *ioaddr,
+ 				 struct stmmac_dma_cfg *dma_cfg)
+ {
+-	writel(dma_cfg->pbl << EMAC_BURSTLEN_SHIFT, ioaddr + EMAC_BASIC_CTL1);
++	writel(EMAC_RX_TX_PRI | dma_cfg->pbl << EMAC_BURSTLEN_SHIFT,
++	       ioaddr + EMAC_BASIC_CTL1);
+ 	writel(EMAC_RX_INT | EMAC_TX_INT | EMAC_TX_UNDERFLOW_INT,
+ 	       ioaddr + EMAC_INT_EN);
+ 	writel(0x1FFFFFF, ioaddr + EMAC_INT_STA);
+-- 
+Armbian

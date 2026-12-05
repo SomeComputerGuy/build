@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 02 Dec 2026 22:30:49 +0000
+Subject: [PATCH] net: stmmac: ring the TX doorbell once per batch
+
+Ring the TX doorbell only when __netdev_tx_sent_queue() asks for it
+(no xmit_more, or the queue stopped), as e1000e, bcmgenet, mvneta and
+r8169 do. The busy and drop paths ring it too, so frames queued with
+xmit_more are never left without a doorbell.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -4613,6 +4613,12 @@
+ 	stmmac_set_queue_tx_tail_ptr(priv, tx_q, queue, tx_q->cur_tx);
+ }
+ 
++static void stmmac_tx_kick(struct stmmac_priv *priv, u32 queue)
++{
++	stmmac_enable_dma_transmission(priv, priv->ioaddr, queue);
++	stmmac_flush_tx_descriptors(priv, queue);
++}
++
+ static void stmmac_set_gso_features(struct net_device *ndev)
+ {
+ 	struct stmmac_priv *priv = netdev_priv(ndev);
+@@ -4748,7 +4754,7 @@
+ 	u32 tx_coal, pay_len, mss, queue;
+ 	int i, first_tx, nfrags, ndesc;
+ 	struct stmmac_tx_queue *tx_q;
+-	bool set_ic, is_last_segment;
++	bool set_ic, is_last_segment, kick;
+ 	dma_addr_t des;
+ 	u8 hdr;
+ 
+@@ -4778,6 +4784,7 @@
+ 				   "%s: Tx Ring full when queue awake\n",
+ 				   __func__);
+ 		}
++		stmmac_tx_kick(priv, queue);
+ 		return NETDEV_TX_BUSY;
+ 	}
+ 
+@@ -4952,10 +4959,12 @@
+ 		print_pkt(skb->data, skb_headlen(skb));
+ 	}
+ 
+-	netdev_tx_sent_queue(netdev_get_tx_queue(dev, queue), skb->len);
++	kick = __netdev_tx_sent_queue(netdev_get_tx_queue(dev, queue),
++				      skb->len, netdev_xmit_more());
+ 	skb_tx_timestamp(skb);
+ 
+-	stmmac_flush_tx_descriptors(priv, queue);
++	if (kick)
++		stmmac_tx_kick(priv, queue);
+ 	stmmac_tx_timer_arm(priv, queue);
+ 
+ 	return NETDEV_TX_OK;
+@@ -4976,6 +4985,7 @@
+ 	dev_err(priv->device, "Tx dma map failed\n");
+ 	dev_kfree_skb(skb);
+ 	priv->xstats.tx_dropped++;
++	stmmac_tx_kick(priv, queue);
+ 	return NETDEV_TX_OK;
+ }
+ 
+@@ -5011,7 +5021,7 @@
+  */
+ static netdev_tx_t stmmac_xmit(struct sk_buff *skb, struct net_device *dev)
+ {
+-	bool enh_desc, has_vlan, set_ic, is_jumbo = false;
++	bool enh_desc, has_vlan, set_ic, kick, is_jumbo = false;
+ 	struct stmmac_priv *priv = netdev_priv(dev);
+ 	unsigned int nopaged_len = skb_headlen(skb);
+ 	u32 queue = skb_get_queue_mapping(skb);
+@@ -5052,6 +5062,7 @@
+ 				   "%s: Tx Ring full when queue awake\n",
+ 				   __func__);
+ 		}
++		stmmac_tx_kick(priv, queue);
+ 		return NETDEV_TX_BUSY;
+ 	}
+ 
+@@ -5241,11 +5252,12 @@
+ 	 */
+ 	stmmac_set_tx_owner(priv, first_desc);
+ 
+-	netdev_tx_sent_queue(netdev_get_tx_queue(dev, queue), skb->len);
+-
+-	stmmac_enable_dma_transmission(priv, priv->ioaddr, queue);
++	kick = __netdev_tx_sent_queue(netdev_get_tx_queue(dev, queue),
++				      skb->len, netdev_xmit_more());
+ 	skb_tx_timestamp(skb);
+-	stmmac_flush_tx_descriptors(priv, queue);
++
++	if (kick)
++		stmmac_tx_kick(priv, queue);
+ 	stmmac_tx_timer_arm(priv, queue);
+ 
+ 	return NETDEV_TX_OK;
+@@ -5258,6 +5270,7 @@
+ max_sdu_err:
+ 	dev_kfree_skb(skb);
+ 	priv->xstats.tx_dropped++;
++	stmmac_tx_kick(priv, queue);
+ 	return NETDEV_TX_OK;
+ }
+ 

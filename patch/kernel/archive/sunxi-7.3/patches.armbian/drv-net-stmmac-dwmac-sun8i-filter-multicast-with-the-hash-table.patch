@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 1 Dec 2026 21:30:00 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: filter multicast with the hash
+ table
+
+sun8i_dwmac_set_filter() puts multicast addresses into the eight
+perfect address slots and falls back to promiscuous mode when unicast
+plus multicast addresses do not fit, so a few multicast groups switch
+off all address filtering. With IFF_ALLMULTI it also clears the slots
+of the secondary unicast addresses (macvlan), which are then dropped.
+
+Filter multicast with the 64-bit hash table (H616 UM 6.5.12-6.5.14,
+same CRC index as the Allwinner BSP driver) and keep the perfect slots
+for unicast addresses in every mode. Set multicast_filter_bins and
+mcast_bits_log2, so the stmmac selftests cover the hash filter.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ .../net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 49 ++++++++++++-------
+ 1 file changed, 30 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index 252588c..c7e28fe 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -6,7 +6,9 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/bitrev.h>
+ #include <linux/clk.h>
++#include <linux/crc32.h>
+ #include <linux/etherdevice.h>
+ #include <linux/if_vlan.h>
+ #include <linux/io.h>
+@@ -189,6 +191,8 @@ static const struct emac_variant emac_variant_h6 = {
+ #define EMAC_RX_CTL1    0x28
+ #define EMAC_RX_DESC_LIST 0x34
+ #define EMAC_RX_FRM_FLT 0x38
++#define EMAC_RX_HASH0	0x40
++#define EMAC_RX_HASH1	0x44
+ #define EMAC_MDIO_CMD   0x48
+ #define EMAC_MDIO_DATA  0x4C
+ #define EMAC_MACADDR_HI(reg) (0x50 + (reg) * 8)
+@@ -218,6 +222,7 @@ static const struct emac_variant emac_variant_h6 = {
+ 
+ /* Used in EMAC_RX_FRM_FLT */
+ #define EMAC_FRM_FLT_RXALL              BIT(0)
++#define EMAC_FRM_FLT_HASH_MULTICAST	BIT(9)
+ #define EMAC_FRM_FLT_MULTICAST          BIT(16)
+ 
+ /* Used in RX_CTL1*/
+@@ -878,41 +883,45 @@ static void sun8i_dwmac_set_filter(struct mac_device_info *hw,
+ 				   struct net_device *dev)
+ {
+ 	void __iomem *ioaddr = hw->pcsr;
+-	u32 v;
+-	int i = 1;
++	u32 mc_filter[2] = {};
+ 	struct netdev_hw_addr *ha;
+-	int macaddrs = netdev_uc_count(dev) + netdev_mc_count(dev) + 1;
++	int i = 1;
++	u32 v;
+ 
+ 	/* drop control frames; RX_FLOW_CTL_EN still acts on PAUSE */
+ 	v = 0;
+ 
+ 	if (dev->flags & IFF_PROMISC) {
+ 		v = EMAC_FRM_FLT_RXALL;
+-	} else if (dev->flags & IFF_ALLMULTI) {
+-		v |= EMAC_FRM_FLT_MULTICAST;
+-	} else if (macaddrs <= hw->unicast_filter_entries) {
+-		if (!netdev_mc_empty(dev)) {
+-			netdev_for_each_mc_addr(ha, dev) {
+-				sun8i_dwmac_set_umac_addr(hw, ha->addr, i);
+-				i++;
+-			}
+-		}
+-		if (!netdev_uc_empty(dev)) {
+-			netdev_for_each_uc_addr(ha, dev) {
+-				sun8i_dwmac_set_umac_addr(hw, ha->addr, i);
+-				i++;
+-			}
+-		}
+-	} else {
++	} else if (netdev_uc_count(dev) >= hw->unicast_filter_entries) {
+ 		if (!(readl(ioaddr + EMAC_RX_FRM_FLT) & EMAC_FRM_FLT_RXALL))
+ 			netdev_info(dev, "Too many address, switching to promiscuous\n");
+ 		v = EMAC_FRM_FLT_RXALL;
++	} else {
++		netdev_for_each_uc_addr(ha, dev) {
++			sun8i_dwmac_set_umac_addr(hw, ha->addr, i);
++			i++;
++		}
++		if (dev->flags & IFF_ALLMULTI) {
++			v |= EMAC_FRM_FLT_MULTICAST;
++		} else if (!netdev_mc_empty(dev)) {
++			netdev_for_each_mc_addr(ha, dev) {
++				int bit = bitrev32(~crc32_le(~0, ha->addr,
++							     ETH_ALEN)) >> 26;
++
++				mc_filter[bit >> 5] |= BIT(bit & 31);
++			}
++			v |= EMAC_FRM_FLT_HASH_MULTICAST;
++		}
+ 	}
+ 
+ 	/* Disable unused address filter slots */
+ 	while (i < hw->unicast_filter_entries)
+ 		sun8i_dwmac_set_umac_addr(hw, NULL, i++);
+ 
++	/* HASH0 holds the upper 32 bits of the table */
++	writel(mc_filter[1], ioaddr + EMAC_RX_HASH0);
++	writel(mc_filter[0], ioaddr + EMAC_RX_HASH1);
+ 	writel(v, ioaddr + EMAC_RX_FRM_FLT);
+ }
+ 
+@@ -1273,6 +1282,8 @@ static int sun8i_dwmac_setup(void *ppriv, struct mac_device_info *mac)
+ 	mac->mii.addr_mask = GENMASK_U32(16, 12);
+ 	mac->mii.clk_csr_mask = GENMASK_U32(22, 20);
+ 	mac->unicast_filter_entries = 8;
++	mac->multicast_filter_bins = 64;
++	mac->mcast_bits_log2 = 6;
+ 
+ 	/* Synopsys Id is not available */
+ 	priv->synopsys_id = 0;
+-- 
+2.55.0
+
