@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 22:00:00 +0000
+Subject: [PATCH] media: cedrus: vp8: reject a first partition past the frame
+
+first_part_size comes from userspace and is not checked against the
+frame. It sets the length of the first partition and the position of
+the DCT partition sizes that the hardware reads, so a value past the
+payload points the bit reader outside the frame data.
+
+Fail the job when the frame header, the first partition and the
+partition sizes do not fit in the payload.
+
+Fixes: 3c39a16d30d8 ("media: cedrus: Add support for VP8 decoding")
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
+index ef35d0c..790b13a 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp8.c
+@@ -680,10 +680,17 @@ static int cedrus_vp8_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	struct cedrus_dev *dev = ctx->dev;
+ 	dma_addr_t luma_addr, chroma_addr;
+ 	dma_addr_t src_buf_addr;
++	size_t payload = vb2_get_plane_payload(src_buf, 0);
++	size_t min_size;
+ 	int header_size;
+ 	u32 reg;
+ 	int ret;
+ 
++	header_size = V4L2_VP8_FRAME_IS_KEY_FRAME(slice) ? 10 : 3;
++	min_size = header_size + 3 * (slice->num_dct_parts - 1);
++	if (payload < min_size || slice->first_part_size > payload - min_size)
++		return -EINVAL;
++
+ 	cedrus_engine_enable(ctx);
+ 
+ 	cedrus_write(dev, VE_H264_CTRL, VE_H264_CTRL_VP8);
+@@ -707,8 +714,6 @@ static int cedrus_vp8_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	reg = slice->first_part_size * 8;
+ 	cedrus_write(dev, VE_VP8_FIRST_DATA_PART_LEN, reg);
+ 
+-	header_size = V4L2_VP8_FRAME_IS_KEY_FRAME(slice) ? 10 : 3;
+-
+ 	reg = slice->first_part_size + header_size;
+ 	cedrus_write(dev, VE_VP8_PART_SIZE_OFFSET, reg);
+ 

@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:40:16 +0000
+Subject: [PATCH] media: staging: cedrus: h265: check the slice against the
+ tile grid
+
+cedrus_h265_write_tiles() looks up the tile of the first CTB of the
+slice and then steps one tile per entry point. Neither the CTB address
+nor the number of entry points is checked against the tile grid of the
+PPS, so both can index column_width_minus1[] and row_height_minus1[]
+past their end, by up to 256 entries.
+
+Fail the job when the slice starts outside the tile grid or has more
+entry points than tiles left.
+
+Fixes: f0b4a9c46c11 ("media: cedrus: h265: Implement support for tiles")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ .../staging/media/sunxi/cedrus/cedrus_h265.c  | 49 ++++++++++++++++++-
+ 1 file changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+index 0c4b00f..4d071f3 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -376,6 +376,48 @@ static int cedrus_h265_check_ref_idx(struct cedrus_run *run)
+ 	return 0;
+ }
+ 
++static int cedrus_h265_check_tiles(struct cedrus_run *run,
++				   unsigned int ctb_addr_x,
++				   unsigned int ctb_addr_y)
++{
++	const struct v4l2_ctrl_hevc_slice_params *slice_params;
++	const struct v4l2_ctrl_hevc_pps *pps;
++	unsigned int cols, rows, x, tx, y, ty;
++
++	pps = run->h265.pps;
++	slice_params = run->h265.slice_params;
++
++	if (!(pps->flags & V4L2_HEVC_PPS_FLAG_TILES_ENABLED))
++		return 0;
++
++	cols = pps->num_tile_columns_minus1 + 1;
++	rows = pps->num_tile_rows_minus1 + 1;
++
++	for (x = 0, tx = 0; tx < cols; tx++) {
++		x += pps->column_width_minus1[tx] + 1;
++		if (x > ctb_addr_x)
++			break;
++	}
++
++	for (y = 0, ty = 0; ty < rows; ty++) {
++		y += pps->row_height_minus1[ty] + 1;
++		if (y > ctb_addr_y)
++			break;
++	}
++
++	if (tx == cols || ty == rows)
++		return -EINVAL;
++
++	if (pps->flags & V4L2_HEVC_PPS_FLAG_ENTROPY_CODING_SYNC_ENABLED)
++		return 0;
++
++	/* Each entry point starts the next tile. */
++	if (slice_params->num_entry_point_offsets >= (rows - ty) * cols - tx)
++		return -EINVAL;
++
++	return 0;
++}
++
+ static void cedrus_h265_write_tiles(struct cedrus_ctx *ctx,
+ 				    struct cedrus_run *run,
+ 				    unsigned int ctb_addr_x,
+@@ -496,6 +538,11 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	ctb_size_luma = 1UL << log2_max_luma_coding_block_size;
+ 	width_in_ctb_luma =
+ 		DIV_ROUND_UP(sps->pic_width_in_luma_samples, ctb_size_luma);
++	ctb_addr_x = slice_params->slice_segment_addr % width_in_ctb_luma;
++	ctb_addr_y = slice_params->slice_segment_addr / width_in_ctb_luma;
++
++	if (cedrus_h265_check_tiles(run, ctb_addr_x, ctb_addr_y))
++		return -EINVAL;
+ 
+ 	/* MV column buffer size and allocation. */
+ 	if (!cedrus_buf->codec.h265.mv_col_buf_size) {
+@@ -547,8 +594,6 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	cedrus_write(dev, VE_DEC_H265_BITS_END_ADDR, reg);
+ 
+ 	/* Coding tree block address */
+-	ctb_addr_x = slice_params->slice_segment_addr % width_in_ctb_luma;
+-	ctb_addr_y = slice_params->slice_segment_addr / width_in_ctb_luma;
+ 	reg = VE_DEC_H265_DEC_CTB_ADDR_X(ctb_addr_x);
+ 	reg |= VE_DEC_H265_DEC_CTB_ADDR_Y(ctb_addr_y);
+ 	cedrus_write(dev, VE_DEC_H265_DEC_CTB_ADDR, reg);
