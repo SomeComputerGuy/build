@@ -1,0 +1,835 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 08:00:00 +0000
+Subject: drm/sun4i: de33: Load the latched registers with the register
+ configuration queue
+
+The H616 display engine can copy blocks of register values from memory
+into its registers by itself (register configuration queue, RCQ), which
+is how the vendor driver updates it. Add the queue as a second way to
+write a latch snapshot out: the runs of registers the snapshot changed
+become the queue's blocks, and the vblank interrupt starts the load where
+it wrote the registers one by one.
+
+A load that the engine has not reported as finished by the next vblank
+is cancelled and written by the CPU. The finish interrupt is the display
+engine interrupt of the vendor device tree; without it the status is
+read at the next vblank.
+
+Off by default (module parameter de33_rcq); the de33_rcq_* parameters
+count loads, finishes and fallbacks and time the finish interrupt.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
+@@ -217,6 +217,7 @@
+ 				reg = <0x280000 0x20000>,
+ 				      <0x8100 0x40>;
+ 				reg-names = "display", "top";
++				interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
+ 				clocks = <&display_clocks CLK_BUS_MIXER0>,
+ 					 <&display_clocks CLK_MIXER0>;
+ 				clock-names = "bus", "mod";
+@@ -242,6 +243,7 @@
+ 				reg = <0x2a0000 0x20000>,
+ 				      <0x8140 0x40>;
+ 				reg-names = "display", "top";
++				interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
+ 				clocks = <&display_clocks CLK_BUS_MIXER0>,
+ 					 <&display_clocks CLK_MIXER1>;
+ 				clock-names = "bus", "mod";
+--- a/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-de2-mixer.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun8i-a83t-de2-mixer.yaml
+@@ -41,6 +41,10 @@ properties:
+       - const: bus
+       - const: mod
+ 
++  interrupts:
++    maxItems: 1
++    description: The display engine interrupt, shared by its mixers
++
+   iommus:
+     maxItems: 1
+ 
+@@ -94,6 +98,7 @@ allOf:
+       properties:
+         reg:
+           maxItems: 1
++        interrupts: false
+         allwinner,planes: false
+ 
+ required:
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -20,6 +20,7 @@ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy_clk.
+ sun8i-mixer-y			+= sun50i_afbc.o
+ sun8i-mixer-y			+= sun50i_cdc.o
+ sun8i-mixer-y			+= sun50i_shadow.o
++sun8i-mixer-y			+= sun50i_rcq.o
+ sun8i-mixer-y			+= sun50i_wb.o
+ sun8i-mixer-y			+= sun50i_fmt.o
+ sun8i-mixer-y			+= sun8i_mixer.o sun8i_ui_layer.o \
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -177,13 +177,41 @@ unsigned int sun50i_planes_commit(struct
+ }
+ EXPORT_SYMBOL(sun50i_planes_commit);
+ 
+-/* Runs from the TCON vblank interrupt. */
+-unsigned int sun50i_planes_flush(struct device *dev, unsigned int mixer)
++/*
++ * Runs from the TCON vblank interrupt. The registers go to @sink, or to the
++ * hardware without one.
++ */
++unsigned int sun50i_planes_flush(struct device *dev, unsigned int mixer,
++				 struct sun50i_shadow_sink *sink)
+ {
+-	return sun50i_planes_for_each_channel(dev, mixer, sun50i_shadow_flush);
++	struct sun50i_planes *planes = dev_get_drvdata(dev);
++	const struct default_map *map;
++	unsigned int i, n = 0;
++
++	if (!planes || mixer >= MAX_DISP)
++		return 0;
++
++	map = &planes->quirks->def_map[mixer];
++	for (i = 0; i < map->num_ch; i++) {
++		unsigned int start = map->map[i] * DE33_CH_SIZE;
++
++		n += sun50i_shadow_flush_to(planes->shadow, start,
++					    start + DE33_CH_SIZE, sink);
++	}
++
++	return n;
+ }
+ EXPORT_SYMBOL(sun50i_planes_flush);
+ 
++/* Offset of the plane registers from the display engine base. */
++u32 sun50i_planes_de_offset(struct device *dev)
++{
++	struct sun50i_planes *planes = dev_get_drvdata(dev);
++
++	return planes->de_offset;
++}
++EXPORT_SYMBOL(sun50i_planes_de_offset);
++
+ static void sun50i_planes_init_mapping(struct sun50i_planes *planes)
+ {
+ 	const struct sun50i_planes_quirks *quirks = planes->quirks;
+@@ -251,6 +279,7 @@ static int sun50i_planes_probe(struct pl
+ 	if (IS_ERR(planes->shadow))
+ 		return PTR_ERR(planes->shadow);
+ 	planes->regs = sun50i_shadow_regmap(planes->shadow);
++	of_property_read_u32(dev->of_node, "reg", &planes->de_offset);
+ 
+ 	dev_set_drvdata(dev, planes);
+ 
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.h
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
+@@ -17,6 +17,7 @@
+ struct regmap;
+ struct drm_device;
+ struct sun50i_shadow;
++struct sun50i_shadow_sink;
+ 
+ struct default_map {
+ 	unsigned int map[MAX_CHANNELS];
+@@ -33,12 +34,15 @@ struct sun50i_planes {
+ 	struct regmap				*regs;
+ 	struct regmap				*mapping;
+ 	const struct sun50i_planes_quirks	*quirks;
++	u32					de_offset;
+ };
+ 
+ struct drm_plane **
+ sun50i_planes_setup(struct device *dev, struct drm_device *drm,
+ 		    unsigned int mixer);
+ unsigned int sun50i_planes_commit(struct device *dev, unsigned int mixer);
+-unsigned int sun50i_planes_flush(struct device *dev, unsigned int mixer);
++unsigned int sun50i_planes_flush(struct device *dev, unsigned int mixer,
++				 struct sun50i_shadow_sink *sink);
++u32 sun50i_planes_de_offset(struct device *dev);
+ 
+ #endif /* _SUN50I_PLANES_H_ */
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun50i_rcq.c
+@@ -0,0 +1,386 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * H616 DE33 register configuration queue, see sun50i_rcq.h.
++ *
++ * The queue is rebuilt for every load from the runs of registers a latch
++ * snapshot changed. A load the engine did not report as finished by the
++ * next vblank is written by the CPU instead, so the registers never stay
++ * behind the snapshot.
++ */
++
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/regmap.h>
++#include <linux/sizes.h>
++#include <linux/spinlock.h>
++
++#include "sun50i_rcq.h"
++
++#define SUN50I_RCQ_GLB_CTL		0x00
++#define SUN50I_RCQ_GLB_CTL_FINISH_IRQ	BIT(6)
++#define SUN50I_RCQ_GLB_STS		0x04
++#define SUN50I_RCQ_GLB_STS_FRAME_END	BIT(0)
++#define SUN50I_RCQ_GLB_STS_FINISH	BIT(2)
++#define SUN50I_RCQ_GLB_STS_ACCEPT	BIT(3)
++#define SUN50I_RCQ_GLB_STS_W1C		(SUN50I_RCQ_GLB_STS_FRAME_END | \
++					 SUN50I_RCQ_GLB_STS_FINISH | \
++					 SUN50I_RCQ_GLB_STS_ACCEPT)
++#define SUN50I_RCQ_CTL			0x10
++#define SUN50I_RCQ_HEAD_LADDR		0x14
++#define SUN50I_RCQ_HEAD_HADDR		0x18
++#define SUN50I_RCQ_HEAD_LEN		0x1c
++
++#define SUN50I_RCQ_HEADS		256
++#define SUN50I_RCQ_POOL_BYTES		SZ_64K
++/* blocks start on 32-byte boundaries */
++#define SUN50I_RCQ_BLOCK_WORDS		8
++
++struct sun50i_rcq_head {
++	__le32	low_addr;
++	__le32	dw0;		/* [23:0] length in bytes, [31:24] address high */
++	__le32	dirty;
++	__le32	reg_offset;	/* from the DE base */
++};
++
++struct sun50i_rcq {
++	struct sun50i_shadow_sink	sink;
++	struct device			*dma_dev;
++	struct regmap			*top;
++	void				*cpu;
++	dma_addr_t			dma;
++	struct sun50i_rcq_head		*heads;
++	void __iomem			**hw;	/* registers of each head's block */
++	u32				*data;
++	unsigned int			data_words;
++	unsigned int			nheads;
++	unsigned int			used;	/* words of @data in use */
++	u32				de_offset;
++	spinlock_t			lock;	/* armed, finished, arm_ns */
++	bool				irq_on;
++	bool				armed;
++	bool				finished;
++	u64				arm_ns;
++};
++
++/* read-only diagnostics */
++static unsigned int de33_rcq_arms;
++static unsigned int de33_rcq_finished;		/* reported by the interrupt */
++static unsigned int de33_rcq_finished_poll;	/* found in the status at the next vblank */
++static unsigned int de33_rcq_missed;		/* not finished: written by the CPU */
++static unsigned int de33_rcq_overflow;		/* runs that did not fit the queue */
++static unsigned int de33_rcq_irqs;
++static unsigned int de33_rcq_heads_max;
++static unsigned int de33_rcq_words_max;
++static unsigned int de33_rcq_status;		/* last status read */
++static unsigned long de33_rcq_fin_ns_min;	/* arm to finish interrupt */
++static unsigned long de33_rcq_fin_ns_max;
++static unsigned int de33_rcq_verify_bad;	/* registers that differ from the queue */
++static unsigned int de33_rcq_verify_first;	/* DE offset of the first one */
++module_param(de33_rcq_arms, uint, 0444);
++module_param(de33_rcq_finished, uint, 0444);
++module_param(de33_rcq_finished_poll, uint, 0444);
++module_param(de33_rcq_missed, uint, 0444);
++module_param(de33_rcq_overflow, uint, 0444);
++module_param(de33_rcq_irqs, uint, 0444);
++module_param(de33_rcq_heads_max, uint, 0444);
++module_param(de33_rcq_words_max, uint, 0444);
++module_param(de33_rcq_status, uint, 0444);
++module_param(de33_rcq_fin_ns_min, ulong, 0444);
++module_param(de33_rcq_fin_ns_max, ulong, 0444);
++module_param(de33_rcq_verify_bad, uint, 0444);
++module_param(de33_rcq_verify_first, uint, 0444);
++
++static bool de33_rcq_verify;
++module_param(de33_rcq_verify, bool, 0644);
++MODULE_PARM_DESC(de33_rcq_verify,
++		 "Read the registers back after every RCQ load and count differences");
++
++/* Returns the finish state and clears it. Called with rcq->lock held. */
++static bool sun50i_rcq_test_finish(struct sun50i_rcq *rcq)
++{
++	u32 status = 0;
++
++	regmap_read(rcq->top, SUN50I_RCQ_GLB_STS, &status);
++	de33_rcq_status = status;
++	if (!(status & (SUN50I_RCQ_GLB_STS_FINISH | SUN50I_RCQ_GLB_STS_ACCEPT)))
++		return false;
++
++	regmap_write(rcq->top, SUN50I_RCQ_GLB_STS,
++		     (status & ~SUN50I_RCQ_GLB_STS_W1C) |
++		     (status & (SUN50I_RCQ_GLB_STS_FINISH |
++				SUN50I_RCQ_GLB_STS_ACCEPT)));
++
++	return status & SUN50I_RCQ_GLB_STS_FINISH;
++}
++
++static irqreturn_t sun50i_rcq_irq(int irq, void *data)
++{
++	struct sun50i_rcq *rcq = data;
++	irqreturn_t ret = IRQ_NONE;
++	unsigned long flags;
++
++	spin_lock_irqsave(&rcq->lock, flags);
++	if (sun50i_rcq_test_finish(rcq)) {
++		de33_rcq_irqs++;
++		if (rcq->armed && !rcq->finished) {
++			u64 ns = ktime_get_ns() - rcq->arm_ns;
++
++			rcq->finished = true;
++			de33_rcq_finished++;
++			if (!de33_rcq_fin_ns_min || ns < de33_rcq_fin_ns_min)
++				de33_rcq_fin_ns_min = ns;
++			if (ns > de33_rcq_fin_ns_max)
++				de33_rcq_fin_ns_max = ns;
++		}
++		ret = IRQ_HANDLED;
++	}
++	spin_unlock_irqrestore(&rcq->lock, flags);
++
++	return ret;
++}
++
++static unsigned int sun50i_rcq_head_words(const struct sun50i_rcq_head *head)
++{
++	return (le32_to_cpu(head->dw0) & 0xffffff) / 4;
++}
++
++static const u32 *sun50i_rcq_head_data(struct sun50i_rcq *rcq,
++				       const struct sun50i_rcq_head *head)
++{
++	return rcq->cpu + (le32_to_cpu(head->low_addr) - lower_32_bits(rcq->dma));
++}
++
++static void sun50i_rcq_verify(struct sun50i_rcq *rcq)
++{
++	unsigned int i, w;
++
++	for (i = 0; i < rcq->nheads; i++) {
++		const struct sun50i_rcq_head *head = &rcq->heads[i];
++		const u32 *vals = sun50i_rcq_head_data(rcq, head);
++
++		for (w = 0; w < sun50i_rcq_head_words(head); w++) {
++			if (readl_relaxed(rcq->hw[i] + w * 4) == vals[w])
++				continue;
++			if (!de33_rcq_verify_bad++)
++				de33_rcq_verify_first =
++					le32_to_cpu(head->reg_offset) + w * 4;
++		}
++	}
++}
++
++static void sun50i_rcq_write(struct sun50i_rcq *rcq)
++{
++	unsigned int i, w;
++
++	for (i = 0; i < rcq->nheads; i++) {
++		const struct sun50i_rcq_head *head = &rcq->heads[i];
++		const u32 *vals = sun50i_rcq_head_data(rcq, head);
++
++		for (w = 0; w < sun50i_rcq_head_words(head); w++)
++			writel_relaxed(vals[w], rcq->hw[i] + w * 4);
++	}
++	/* order the posted register writes before whatever follows */
++	wmb();
++}
++
++/**
++ * sun50i_rcq_settle - account for the last load
++ * @rcq: the queue
++ *
++ * If the engine has not finished the last load, the load is cancelled and
++ * its registers are written by the CPU. Call before the registers are
++ * written in any other way and before the next sun50i_rcq_begin().
++ */
++void sun50i_rcq_settle(struct sun50i_rcq *rcq)
++{
++	unsigned long flags;
++	bool finished;
++
++	spin_lock_irqsave(&rcq->lock, flags);
++	if (!rcq->armed) {
++		spin_unlock_irqrestore(&rcq->lock, flags);
++		return;
++	}
++	finished = rcq->finished;
++	if (!finished && sun50i_rcq_test_finish(rcq)) {
++		finished = true;
++		de33_rcq_finished_poll++;
++	}
++	rcq->armed = false;
++	if (!finished)
++		regmap_write(rcq->top, SUN50I_RCQ_CTL, 0);
++	spin_unlock_irqrestore(&rcq->lock, flags);
++
++	if (!finished) {
++		de33_rcq_missed++;
++		sun50i_rcq_write(rcq);
++	} else if (de33_rcq_verify) {
++		sun50i_rcq_verify(rcq);
++	}
++}
++
++static void sun50i_rcq_run(struct sun50i_shadow_sink *sink, void __iomem *hw,
++			   unsigned int reg, const u32 *vals, unsigned int n)
++{
++	struct sun50i_rcq *rcq = container_of(sink, struct sun50i_rcq, sink);
++	struct sun50i_rcq_head *head;
++	unsigned int i, used;
++	dma_addr_t addr;
++
++	used = ALIGN(rcq->used, SUN50I_RCQ_BLOCK_WORDS);
++	if (rcq->nheads == SUN50I_RCQ_HEADS || used + n > rcq->data_words) {
++		de33_rcq_overflow++;
++		for (i = 0; i < n; i++)
++			writel_relaxed(vals[i], hw + i * 4);
++		return;
++	}
++
++	memcpy(rcq->data + used, vals, n * sizeof(*vals));
++	addr = rcq->dma + ((void *)(rcq->data + used) - rcq->cpu);
++
++	head = &rcq->heads[rcq->nheads];
++	head->low_addr = cpu_to_le32(lower_32_bits(addr));
++	head->dw0 = cpu_to_le32((n * 4) | (upper_32_bits(addr) & 0xff) << 24);
++	head->reg_offset = cpu_to_le32(rcq->de_offset + reg);
++	head->dirty = cpu_to_le32(1);
++	rcq->hw[rcq->nheads] = hw;
++
++	rcq->nheads++;
++	rcq->used = used + n;
++}
++
++/**
++ * sun50i_rcq_begin - start a new queue
++ * @rcq: the queue
++ *
++ * Returns: the sink that adds register runs to the queue. Set the DE offset
++ * of the register block the runs are in with sun50i_rcq_set_base().
++ */
++struct sun50i_shadow_sink *sun50i_rcq_begin(struct sun50i_rcq *rcq)
++{
++	unsigned int i;
++
++	for (i = 0; i < rcq->nheads; i++)
++		rcq->heads[i].dirty = 0;
++	rcq->nheads = 0;
++	rcq->used = 0;
++
++	return &rcq->sink;
++}
++
++void sun50i_rcq_set_base(struct sun50i_rcq *rcq, u32 de_offset)
++{
++	rcq->de_offset = de_offset;
++}
++
++/**
++ * sun50i_rcq_arm - make the engine load the queue
++ * @rcq: the queue
++ *
++ * Returns: false if the queue is empty.
++ */
++bool sun50i_rcq_arm(struct sun50i_rcq *rcq)
++{
++	unsigned long flags;
++
++	if (!rcq->nheads)
++		return false;
++
++	if (rcq->nheads > de33_rcq_heads_max)
++		de33_rcq_heads_max = rcq->nheads;
++	if (rcq->used > de33_rcq_words_max)
++		de33_rcq_words_max = rcq->used;
++
++	/* the queue is in memory before the engine is told to read it */
++	wmb();
++
++	spin_lock_irqsave(&rcq->lock, flags);
++	if (!rcq->irq_on) {
++		regmap_update_bits(rcq->top, SUN50I_RCQ_GLB_CTL,
++				   SUN50I_RCQ_GLB_CTL_FINISH_IRQ,
++				   SUN50I_RCQ_GLB_CTL_FINISH_IRQ);
++		rcq->irq_on = true;
++	}
++	/* drop the state of an earlier load */
++	sun50i_rcq_test_finish(rcq);
++	rcq->armed = true;
++	rcq->finished = false;
++	rcq->arm_ns = ktime_get_ns();
++	de33_rcq_arms++;
++	regmap_write(rcq->top, SUN50I_RCQ_CTL, 1);
++	spin_unlock_irqrestore(&rcq->lock, flags);
++
++	return true;
++}
++
++static void sun50i_rcq_release(void *data)
++{
++	struct sun50i_rcq *rcq = data;
++
++	regmap_write(rcq->top, SUN50I_RCQ_CTL, 0);
++	regmap_update_bits(rcq->top, SUN50I_RCQ_GLB_CTL,
++			   SUN50I_RCQ_GLB_CTL_FINISH_IRQ, 0);
++	dma_free_coherent(rcq->dma_dev, SUN50I_RCQ_POOL_BYTES, rcq->cpu,
++			  rcq->dma);
++}
++
++/**
++ * sun50i_rcq_create - set up the queue of a mixer
++ * @dev: the mixer (devres)
++ * @dma_dev: the device the engine reads memory as
++ * @top: regmap of the mixer's "top" block
++ * @irq: the display engine interrupt, or a negative value without one
++ *
++ * Returns: the queue, or an ERR_PTR.
++ */
++struct sun50i_rcq *sun50i_rcq_create(struct device *dev, struct device *dma_dev,
++				     struct regmap *top, int irq)
++{
++	size_t heads_bytes = SUN50I_RCQ_HEADS * sizeof(struct sun50i_rcq_head);
++	struct sun50i_rcq *rcq;
++	int ret;
++
++	rcq = devm_kzalloc(dev, sizeof(*rcq), GFP_KERNEL);
++	if (!rcq)
++		return ERR_PTR(-ENOMEM);
++
++	rcq->hw = devm_kcalloc(dev, SUN50I_RCQ_HEADS, sizeof(*rcq->hw),
++			       GFP_KERNEL);
++	if (!rcq->hw)
++		return ERR_PTR(-ENOMEM);
++
++	rcq->dma_dev = dma_dev;
++	rcq->top = top;
++	rcq->sink.run = sun50i_rcq_run;
++	spin_lock_init(&rcq->lock);
++
++	rcq->cpu = dma_alloc_coherent(dma_dev, SUN50I_RCQ_POOL_BYTES, &rcq->dma,
++				      GFP_KERNEL);
++	if (!rcq->cpu)
++		return ERR_PTR(-ENOMEM);
++	rcq->heads = rcq->cpu;
++	rcq->data = rcq->cpu + heads_bytes;
++	rcq->data_words = (SUN50I_RCQ_POOL_BYTES - heads_bytes) / 4;
++
++	regmap_write(top, SUN50I_RCQ_CTL, 0);
++	regmap_write(top, SUN50I_RCQ_HEAD_LADDR, lower_32_bits(rcq->dma));
++	regmap_write(top, SUN50I_RCQ_HEAD_HADDR, upper_32_bits(rcq->dma) & 0xff);
++	regmap_write(top, SUN50I_RCQ_HEAD_LEN, heads_bytes);
++
++	ret = devm_add_action_or_reset(dev, sun50i_rcq_release, rcq);
++	if (ret)
++		return ERR_PTR(ret);
++
++	if (irq >= 0) {
++		ret = devm_request_irq(dev, irq, sun50i_rcq_irq, IRQF_SHARED,
++				       dev_name(dev), rcq);
++		if (ret)
++			return ERR_PTR(ret);
++	}
++
++	return rcq;
++}
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun50i_rcq.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * H616 DE33 register configuration queue (RCQ): the display engine copies
++ * blocks of register values from memory into its registers by itself.
++ *
++ * A queue is a table of heads, each naming one block (memory address,
++ * length, register offset from the DE base) and a dirty flag. Writing 1 to
++ * the RCQ control register makes the engine load every dirty block and
++ * raise the RCQ finish status.
++ */
++
++#ifndef _SUN50I_RCQ_H_
++#define _SUN50I_RCQ_H_
++
++#include <linux/types.h>
++
++#include "sun50i_shadow.h"
++
++struct device;
++struct regmap;
++struct sun50i_rcq;
++
++struct sun50i_rcq *sun50i_rcq_create(struct device *dev, struct device *dma_dev,
++				     struct regmap *top, int irq);
++void sun50i_rcq_settle(struct sun50i_rcq *rcq);
++struct sun50i_shadow_sink *sun50i_rcq_begin(struct sun50i_rcq *rcq);
++void sun50i_rcq_set_base(struct sun50i_rcq *rcq, u32 de_offset);
++bool sun50i_rcq_arm(struct sun50i_rcq *rcq);
++
++#endif /* _SUN50I_RCQ_H_ */
+--- a/drivers/gpu/drm/sun4i/sun50i_shadow.c
++++ b/drivers/gpu/drm/sun4i/sun50i_shadow.c
+@@ -168,20 +168,23 @@ unsigned int sun50i_shadow_commit(struct
+ }
+ 
+ /**
+- * sun50i_shadow_flush - write the latched registers of a range to the hardware
++ * sun50i_shadow_flush_to - hand the latched registers of a range to a sink
+  * @shadow: the shadow
+  * @start: first register offset of the range (page aligned)
+  * @end: end of the range (exclusive, page aligned) or SUN50I_SHADOW_ALL
++ * @sink: gets every run of consecutive latched registers, or NULL to write
++ *	  them to the hardware
+  *
+  * May be called from a hard IRQ. The caller decides when: the point of the
+  * shadow is to issue this inside the vertical blanking.
+  *
+- * Returns: the number of registers written.
++ * Returns: the number of registers handed over.
+  */
+-unsigned int sun50i_shadow_flush(struct sun50i_shadow *shadow,
+-				 unsigned int start, unsigned int end)
++unsigned int sun50i_shadow_flush_to(struct sun50i_shadow *shadow,
++				    unsigned int start, unsigned int end,
++				    struct sun50i_shadow_sink *sink)
+ {
+-	unsigned int first, last, p, w, n = 0;
++	unsigned int first, last, p, w, b, e, n = 0;
+ 	unsigned long flags;
+ 
+ 	sun50i_shadow_range(shadow, start, end, &first, &last);
+@@ -189,13 +192,21 @@ unsigned int sun50i_shadow_flush(struct
+ 	spin_lock_irqsave(&shadow->lock, flags);
+ 	for_each_set_bit_from(first, shadow->latch_pages, last) {
+ 		struct sun50i_shadow_page *page = shadow->pages[first];
++		unsigned int reg;
+ 		void __iomem *base;
+ 
+ 		p = first;
+-		base = shadow->base + ((size_t)p << (SHADOW_PAGE_SHIFT + 2));
+-		for_each_set_bit(w, page->latch_dirty, SHADOW_PAGE_WORDS) {
+-			writel_relaxed(page->latch[w], base + (w << 2));
+-			n++;
++		reg = p << (SHADOW_PAGE_SHIFT + 2);
++		base = shadow->base + reg;
++		for_each_set_bitrange(b, e, page->latch_dirty, SHADOW_PAGE_WORDS) {
++			if (sink)
++				sink->run(sink, base + (b << 2), reg + (b << 2),
++					  &page->latch[b], e - b);
++			else
++				for (w = b; w < e; w++)
++					writel_relaxed(page->latch[w],
++						       base + (w << 2));
++			n += e - b;
+ 		}
+ 		bitmap_zero(page->latch_dirty, SHADOW_PAGE_WORDS);
+ 		__clear_bit(p, shadow->latch_pages);
+@@ -207,6 +218,12 @@ unsigned int sun50i_shadow_flush(struct
+ 	return n;
+ }
+ 
++unsigned int sun50i_shadow_flush(struct sun50i_shadow *shadow,
++				 unsigned int start, unsigned int end)
++{
++	return sun50i_shadow_flush_to(shadow, start, end, NULL);
++}
++
+ static void sun50i_shadow_release(void *data)
+ {
+ 	struct sun50i_shadow *shadow = data;
+--- a/drivers/gpu/drm/sun4i/sun50i_shadow.h
++++ b/drivers/gpu/drm/sun4i/sun50i_shadow.h
+@@ -20,6 +20,16 @@ struct device;
+ struct regmap;
+ struct sun50i_shadow;
+ 
++/*
++ * Takes the registers of a flush instead of the hardware: @n registers from
++ * offset @reg of the block, at @hw, with the values @vals. Called under the
++ * shadow's lock, possibly from a hard IRQ.
++ */
++struct sun50i_shadow_sink {
++	void (*run)(struct sun50i_shadow_sink *sink, void __iomem *hw,
++		    unsigned int reg, const u32 *vals, unsigned int n);
++};
++
+ /* register range in bytes, [start, end); end = SUN50I_SHADOW_ALL for everything */
+ #define SUN50I_SHADOW_ALL	(~0u)
+ 
+@@ -31,6 +41,9 @@ struct regmap *sun50i_shadow_regmap(stru
+ 
+ unsigned int sun50i_shadow_commit(struct sun50i_shadow *shadow,
+ 				  unsigned int start, unsigned int end);
++unsigned int sun50i_shadow_flush_to(struct sun50i_shadow *shadow,
++				    unsigned int start, unsigned int end,
++				    struct sun50i_shadow_sink *sink);
+ unsigned int sun50i_shadow_flush(struct sun50i_shadow *shadow,
+ 				 unsigned int start, unsigned int end);
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -36,6 +36,7 @@
+ #include "sun50i_cdc.h"
+ #include "sun50i_fmt.h"
+ #include "sun50i_planes.h"
++#include "sun50i_rcq.h"
+ #include "sun50i_shadow.h"
+ #include "sun50i_wb.h"
+ #include "sun4i_tcon.h"
+@@ -280,10 +281,10 @@ int sun8i_mixer_drm_format_to_hw(u32 for
+ 
+ /*
+  * H616 DE33 over plain MMIO: the blender and plane registers are not
+- * double-buffered (there is no GLB_DBUFF; the hardware way is the RCQ DMA,
+- * which is not used here). A register written from the commit worker takes
+- * effect at whatever scan line the beam is on, so a page flip tears at that
+- * line and a pipe enable flashes the background colour. Instead, every write
++ * double-buffered (there is no GLB_DBUFF). A register written from the
++ * commit worker takes effect at whatever scan line the beam is on, so a page
++ * flip tears at that line and a pipe enable flashes the background colour.
++ * Instead, every write
+  * goes to a shadow (sun50i_shadow.h); sun8i_mixer_commit() snapshots the
+  * frame's registers and keeps the vblank interrupt on, and the TCON vblank
+  * interrupt writes the snapshot out through vblank_quirk, while the beam is
+@@ -361,6 +362,16 @@ module_param(de33_latch_forced, uint, 04
+ module_param(de33_latch_events, uint, 0444);
+ module_param(de33_latch_events_now, uint, 0444);
+ 
++/*
++ * Write the snapshot out with the engine's register configuration queue
++ * (sun50i_rcq.h) instead of one register write at a time. The queue is
++ * started from the same place in the vblank interrupt.
++ */
++static bool de33_rcq;
++module_param(de33_rcq, bool, 0644);
++MODULE_PARM_DESC(de33_rcq,
++		 "Load the DE33 registers with the register configuration queue");
++
+ static void sun50i_mixer_latch_mode_set(struct sun8i_mixer *mixer,
+ 					const struct drm_display_mode *mode)
+ {
+@@ -423,22 +434,27 @@ static void sun50i_mixer_send_events(str
+  */
+ static void sun50i_mixer_latch_flush(struct sun8i_mixer *mixer, int cur_line)
+ {
++	struct sun50i_shadow_sink *sink = NULL;
+ 	struct drm_crtc *crtc = NULL, *ev_crtc;
+ 	unsigned long flags;
+ 	unsigned int words;
+ 	LIST_HEAD(events);
++	bool late;
+ 	u64 ns;
+ 
+ 	spin_lock_irqsave(&mixer->latch_lock, flags);
+ 	if (cur_line >= 0)
+ 		mixer->latch_vblanks++;
++	late = cur_line >= 0 && mixer->line_active &&
++	       (unsigned int)cur_line >= mixer->line_deadline;
+ 	if (!mixer->latch_pending) {
++		if (mixer->rcq && !late)
++			sun50i_rcq_settle(mixer->rcq);
+ 		spin_unlock_irqrestore(&mixer->latch_lock, flags);
+ 		return;
+ 	}
+ 
+-	if (cur_line >= 0 && mixer->line_active &&
+-	    (unsigned int)cur_line >= mixer->line_deadline) {
++	if (late) {
+ 		/* too late for this blanking: the next vblank, events held */
+ 		if (!mixer->latch_defer_off &&
+ 		    mixer->latch_deferred < LATCH_MAX_DEFER) {
+@@ -457,8 +473,22 @@ static void sun50i_mixer_latch_flush(str
+ 	mixer->latch_deferred = 0;
+ 
+ 	ns = ktime_get_ns();
+-	words = sun50i_planes_flush(mixer->planes_dev, mixer->engine.id);
+-	words += sun50i_shadow_flush(mixer->shadow, 0, SUN50I_SHADOW_ALL);
++	if (mixer->rcq) {
++		/* the last load is in the registers before anything newer */
++		sun50i_rcq_settle(mixer->rcq);
++		if (de33_rcq && cur_line >= 0) {
++			sink = sun50i_rcq_begin(mixer->rcq);
++			sun50i_rcq_set_base(mixer->rcq,
++					    sun50i_planes_de_offset(mixer->planes_dev));
++		}
++	}
++	words = sun50i_planes_flush(mixer->planes_dev, mixer->engine.id, sink);
++	if (sink)
++		sun50i_rcq_set_base(mixer->rcq, mixer->de_offset);
++	words += sun50i_shadow_flush_to(mixer->shadow, 0, SUN50I_SHADOW_ALL,
++					sink);
++	if (sink)
++		sun50i_rcq_arm(mixer->rcq);
+ 	ns = ktime_get_ns() - ns;
+ 
+ 	mixer->latch_pending = false;
+@@ -597,8 +627,15 @@ static void sun50i_mixer_drain(struct su
+ {
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
+ 
+-	if (mixer->shadow && READ_ONCE(mixer->latch_pending))
++	if (mixer->shadow && READ_ONCE(mixer->latch_pending)) {
+ 		sun50i_mixer_latch_flush(mixer, -1);
++	} else if (mixer->rcq) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&mixer->latch_lock, flags);
++		sun50i_rcq_settle(mixer->rcq);
++		spin_unlock_irqrestore(&mixer->latch_lock, flags);
++	}
+ }
+ 
+ /* TCON vblank interrupt, hard IRQ context */
+@@ -1633,6 +1670,7 @@ static int sun8i_mixer_bind(struct devic
+ 		struct platform_device *pdev;
+ 		struct device_node *np;
+ 		void *data;
++		int irq;
+ 
+ 		np = of_parse_phandle(dev->of_node, "allwinner,planes", 0);
+ 		if (!np) {
+@@ -1662,6 +1700,16 @@ static int sun8i_mixer_bind(struct devic
+ 		 * are mapped in the same domain.
+ 		 */
+ 		drm_dev_set_dma_dev(drm, mixer->planes_dev);
++
++		of_property_read_u32(dev->of_node, "reg", &mixer->de_offset);
++		irq = platform_get_irq_optional(to_platform_device(dev), 0);
++		mixer->rcq = sun50i_rcq_create(dev, mixer->planes_dev,
++					       mixer->top_regs, irq);
++		if (IS_ERR(mixer->rcq)) {
++			dev_warn(dev, "No register configuration queue: %pe\n",
++				 mixer->rcq);
++			mixer->rcq = NULL;
++		}
+ 	}
+ 
+ 	list_add_tail(&mixer->engine.list, &drv->engine_list);
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -21,6 +21,7 @@ struct drm_crtc;
+ struct sun50i_cdc;
+ struct sun50i_shadow;
+ struct sun50i_wb;
++struct sun50i_rcq;
+ 
+ #define SUN8I_MIXER_SIZE(w, h)			(((h) - 1) << 16 | ((w) - 1))
+ #define SUN8I_MIXER_COORD(x, y)			((y) << 16 | (x))
+@@ -316,6 +317,9 @@ struct sun8i_mixer {
+ 	bool				latch_defer_off; /* last flush forced: don't wait */
+ 	/* page-flip events of the pending snapshot (sun50i_mixer_hold_event()) */
+ 	struct list_head		latch_events;
++	/* register configuration queue, an optional way to write the snapshot */
++	struct sun50i_rcq		*rcq;
++	u32				de_offset;	/* of the "display" registers */
+ 	/* DE33 only: blender and layer CSCs produce BT.601 YCbCr */
+ 	bool				output_yuv;
+ 	/* DE33 write-back connector capturing this mixer (sun50i_wb.c) */
