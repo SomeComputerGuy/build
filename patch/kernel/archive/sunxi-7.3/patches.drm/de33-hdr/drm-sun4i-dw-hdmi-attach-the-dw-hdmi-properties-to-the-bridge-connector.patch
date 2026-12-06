@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 6 Dec 2026 21:00:00 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: Attach the dw-hdmi properties to the
+ bridge connector
+
+Since the glue creates a bridge connector, dw_hdmi_connector_create()
+no longer runs, so the connector lost its Broadcast RGB, content type
+and color format properties, stereo modes and the colorspace list
+without BT.2020 constant luminance. Attach them here, and force a mode
+set on a Broadcast RGB or content type change, as the AVI and vendor
+InfoFrames are only written then.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -28,6 +28,18 @@
+ #define bridge_to_sun8i_dw_hdmi(x) \
+ 	container_of(x, struct sun8i_dw_hdmi, bridge)
+ 
++#define SUN8I_DW_HDMI_COLORSPACES (BIT(DRM_MODE_COLORIMETRY_SMPTE_170M_YCC) | \
++				   BIT(DRM_MODE_COLORIMETRY_BT709_YCC) | \
++				   BIT(DRM_MODE_COLORIMETRY_XVYCC_601) | \
++				   BIT(DRM_MODE_COLORIMETRY_XVYCC_709) | \
++				   BIT(DRM_MODE_COLORIMETRY_SYCC_601) | \
++				   BIT(DRM_MODE_COLORIMETRY_OPYCC_601) | \
++				   BIT(DRM_MODE_COLORIMETRY_OPRGB) | \
++				   BIT(DRM_MODE_COLORIMETRY_BT2020_RGB) | \
++				   BIT(DRM_MODE_COLORIMETRY_BT2020_YCC) | \
++				   BIT(DRM_MODE_COLORIMETRY_DCI_P3_RGB_D65) | \
++				   BIT(DRM_MODE_COLORIMETRY_DCI_P3_RGB_THEATER))
++
+ static int sun8i_hdmi_enc_attach(struct drm_bridge *bridge,
+ 				 struct drm_encoder *encoder,
+ 				 enum drm_bridge_attach_flags flags)
+@@ -89,7 +101,9 @@
+ 
+ 	/* The AVI and DRM infoframes are only written on a mode set. */
+ 	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state) ||
+-	    old_conn_state->colorspace != conn_state->colorspace)
++	    old_conn_state->colorspace != conn_state->colorspace ||
++	    old_conn_state->hdmi.broadcast_rgb != conn_state->hdmi.broadcast_rgb ||
++	    old_conn_state->content_type != conn_state->content_type)
+ 		crtc_state->mode_changed = true;
+ 
+ 	switch (conn_state->colorspace) {
+@@ -330,6 +344,7 @@
+ 	struct drm_encoder *encoder;
+ 	struct sun8i_dw_hdmi *hdmi;
+ 	struct sun8i_hdmi_phy *phy;
++	unsigned long formats;
+ 	int ret;
+ 
+ 	if (!pdev->dev.of_node)
+@@ -482,11 +497,28 @@
+ 	 */
+ 	drm_atomic_helper_connector_reset(connector);
+ 	drm_connector_attach_max_bpc_property(connector, 8, 16);
++	drm_connector_attach_broadcast_rgb_property(connector);
++	drm_connector_attach_content_type_property(connector);
++
++	formats = BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444) |
++		  BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444) |
++		  BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
++	if (connector->ycbcr_420_allowed)
++		formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
++	drm_connector_attach_color_format_property(connector, formats);
++
++	connector->stereo_allowed = hdmi->quirks->stereo_allowed;
+ 
+ 	if (hdmi->quirks->use_drm_infoframe) {
+ 		drm_connector_attach_hdr_output_metadata_property(connector);
+ 
+-		if (!drm_mode_create_hdmi_colorspace_property(connector, 0))
++		/*
++		 * BT.2020 constant luminance needs Y computed from linear
++		 * light. Neither the dw-hdmi CSC nor the CSCs in front of it
++		 * can do that, they are matrices on gamma-encoded values.
++		 */
++		if (!drm_mode_create_hdmi_colorspace_property(connector,
++							      SUN8I_DW_HDMI_COLORSPACES))
+ 			drm_connector_attach_colorspace_property(connector);
+ 	}
+ 
+-- 
+2.47.0
+
