@@ -24,10 +24,10 @@ Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_backend.c b/drivers/gpu/drm/sun4i/sun4i_backend.c
-index 88870e6..d2ff4aa 100644
+index 40e788b..f19f722 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_backend.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_backend.c
-@@ -646,12 +646,13 @@ static void sun4i_backend_mode_set(struct sunxi_engine *engine,
+@@ -651,12 +651,13 @@ static void sun4i_backend_mode_set(struct sunxi_engine *engine,
  				   const struct drm_display_mode *mode)
  {
  	bool interlaced = !!(mode->flags & DRM_MODE_FLAG_INTERLACE);
@@ -45,10 +45,10 @@ index 88870e6..d2ff4aa 100644
  	regmap_update_bits(engine->regs, SUN4I_BACKEND_MODCTL_REG,
  			   SUN4I_BACKEND_MODCTL_ITLMOD_EN,
 diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-index f191ad1..a28db7f 100644
+index 62ce936..725ede7 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-@@ -55,6 +55,11 @@ static int sun4i_crtc_atomic_check(struct drm_crtc *crtc,
+@@ -75,6 +75,11 @@ static int sun4i_crtc_atomic_check(struct drm_crtc *crtc,
  	struct sunxi_engine *engine = scrtc->engine;
  	int ret = 0;
  
@@ -59,9 +59,9 @@ index f191ad1..a28db7f 100644
 +
  	if (engine && engine->ops && engine->ops->atomic_check)
  		ret = engine->ops->atomic_check(engine, crtc_state);
- 
-@@ -207,7 +212,23 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
- 		sunxi_engine_disable_color_correction(scrtc->engine);
+ 	if (old_state->no_vblank &&
+@@ -212,7 +217,23 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+ 	sunxi_engine_mode_set(scrtc->engine, mode);
  }
  
 +static enum drm_mode_status
@@ -85,10 +85,10 @@ index f191ad1..a28db7f 100644
  	.atomic_begin	= sun4i_crtc_atomic_begin,
  	.atomic_flush	= sun4i_crtc_atomic_flush,
 diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
-index cf0aa41..499ae54 100644
+index 2e177eb..b6c048d 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
-@@ -848,10 +848,11 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
+@@ -820,10 +820,11 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
  	 *
  	 * To work around this, we will always use vtotal, and
  	 * multiply by two only if we're not in interlace.
@@ -102,102 +102,84 @@ index cf0aa41..499ae54 100644
  	/* Set vertical display timings */
  	regmap_write(tcon->regs, SUN4I_TCON1_BASIC4_REG,
 diff --git a/drivers/gpu/drm/sun4i/sun50i_wb.c b/drivers/gpu/drm/sun4i/sun50i_wb.c
-index a7de6eb..c8f37d9 100644
+index b76f771..2f3992a 100644
 --- a/drivers/gpu/drm/sun4i/sun50i_wb.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_wb.c
-@@ -358,8 +358,8 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
- 	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
- 	struct drm_device *drm = encoder->dev;
+@@ -491,6 +491,7 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
+ {
+ 	struct sun50i_wb *wb = encoder_to_wb(encoder);
  	struct drm_framebuffer *fb;
-+	int ret, w, h;
- 	u32 hw;
--	int ret;
++	int w, h;
  
- 	if (!conn_state->writeback_job || !conn_state->writeback_job->fb)
- 		return 0;
-@@ -373,23 +373,20 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
- 	if (sun50i_wb_hw_format(fb->format->format, &hw))
+ 	if (wb->cfg->has_rcq &&
+ 	    crtc_state->connector_mask ==
+@@ -512,15 +513,14 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
+ 	if (sun50i_wb_format(fb->format->format) == U32_MAX)
  		return -EINVAL;
  
--	if (mode->hdisplay < SUN50I_WB_MIN_WIDTH ||
--	    mode->hdisplay > SUN50I_WB_MAX_WIDTH ||
--	    mode->vdisplay < SUN50I_WB_MIN_HEIGHT ||
--	    mode->vdisplay > SUN50I_WB_MAX_HEIGHT) {
--		drm_dbg_kms(drm, "writeback: mode %ux%u out of range\n",
--			    mode->hdisplay, mode->vdisplay);
-+	drm_mode_get_hv_timing(mode, &w, &h);
-+	if (w < SUN50I_WB_MIN_WIDTH || w > SUN50I_WB_MAX_WIDTH ||
-+	    h < SUN50I_WB_MIN_HEIGHT || h > SUN50I_WB_MAX_HEIGHT) {
-+		drm_dbg_kms(drm, "writeback: mode %ux%u out of range\n", w, h);
+-	if (crtc_state->mode.hdisplay < WB_MIN_WIDTH ||
+-	    crtc_state->mode.hdisplay > WB_MAX_WIDTH ||
+-	    crtc_state->mode.vdisplay < WB_MIN_HEIGHT ||
+-	    crtc_state->mode.vdisplay > WB_MAX_HEIGHT)
++	/* a frame packed stereo mode is scanned out as one double frame */
++	drm_mode_get_hv_timing(&crtc_state->mode, &w, &h);
++	if (w < WB_MIN_WIDTH || w > WB_MAX_WIDTH ||
++	    h < WB_MIN_HEIGHT || h > WB_MAX_HEIGHT)
  		return -EINVAL;
- 	}
  
- 	/* the unit scales down only, into a 2048 pixel output line buffer */
- 	if (fb->width < SUN50I_WB_MIN_WIDTH ||
- 	    fb->height < SUN50I_WB_MIN_HEIGHT ||
--	    fb->width > mode->hdisplay || fb->height > mode->vdisplay ||
+ 	if (fb->width < WB_MIN_WIDTH || fb->height < WB_MIN_HEIGHT ||
+-	    fb->width > crtc_state->mode.hdisplay ||
+-	    fb->height > crtc_state->mode.vdisplay ||
 +	    fb->width > w || fb->height > h ||
- 	    fb->width > SUN50I_WB_MAX_OUT_WIDTH) {
- 		drm_dbg_kms(drm, "writeback: fb %ux%u not capturable from %ux%u\n",
--			    fb->width, fb->height, mode->hdisplay,
--			    mode->vdisplay);
-+			    fb->width, fb->height, w, h);
+ 	    fb->width > wb->cfg->max_output_width)
  		return -EINVAL;
- 	}
  
-@@ -402,7 +399,7 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
+@@ -535,8 +535,7 @@ static int sun50i_wb_encoder_atomic_check(struct drm_encoder *encoder,
+ 		return -EINVAL;
  
- 	/* 10-bit output: no scaler and no CSC on that path (vendor) */
  	if (fb->format->format == DRM_FORMAT_XRGB2101010 &&
--	    (fb->width != mode->hdisplay || fb->height != mode->vdisplay))
+-	    (fb->width != crtc_state->mode.hdisplay ||
+-	     fb->height != crtc_state->mode.vdisplay))
 +	    (fb->width != w || fb->height != h))
  		return -EINVAL;
  
  	return 0;
-@@ -824,7 +821,7 @@ static void sun50i_wb_connector_atomic_commit(struct drm_connector *connector,
- 	struct sun4i_crtc *scrtc;
- 	unsigned long flags;
- 	unsigned int i;
--	int ret;
-+	int ret, w, h;
+@@ -613,8 +612,8 @@ static void sun50i_wb_atomic_commit(struct drm_connector *conn,
+ 	u32 out_w;
+ 	u32 high = 0;
+ 	u32 port;
+-	u32 h;
+-	u32 w;
++	int h;
++	int w;
+ 	bool external_timing;
  
- 	if (!wb_job || !wb_job->fb || !crtc)
- 		return;
-@@ -841,7 +838,8 @@ static void sun50i_wb_connector_atomic_commit(struct drm_connector *connector,
+ 	if (!job || !job->fb || !crtc)
+@@ -639,8 +638,7 @@ static void sun50i_wb_atomic_commit(struct drm_connector *conn,
+ 	reinit_completion(&wb->job_done);
  
- 	job->mixer = engine_to_sun8i_mixer(scrtc->engine);
- 	job->crtc = crtc;
--	job->size = SUN50I_WB_SIZE_REG(mode->hdisplay, mode->vdisplay);
-+	drm_mode_get_hv_timing(mode, &w, &h);
-+	job->size = SUN50I_WB_SIZE_REG(w, h);
- 	sun50i_wb_hw_format(fb->format->format, &job->format);
- 
- 	for (i = 0; i < fb->format->num_planes; i++) {
-@@ -855,8 +853,7 @@ static void sun50i_wb_connector_atomic_commit(struct drm_connector *connector,
- 	if (fb->format->num_planes > 1)
- 		job->pitch[1] = fb->pitches[1];
- 
--	sun50i_wb_job_scaler(job, fb->format, mode->hdisplay, mode->vdisplay,
--			     fb->width, fb->height);
-+	sun50i_wb_job_scaler(job, fb->format, w, h, fb->width, fb->height);
- 	sun50i_wb_job_csc(job, fb->format);
- 
- 	/*
+ 	fb = job->fb;
+-	w = crtc->state->mode.hdisplay;
+-	h = crtc->state->mode.vdisplay;
++	drm_mode_get_hv_timing(&crtc->state->mode, &w, &h);
+ 	out_w = fb->width;
+ 	out_h = fb->height;
+ 	external_timing = !wb->cfg->has_rcq ||
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 7425281..7055d9d 100644
+index 5b4dd25..8acd676 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -812,6 +812,7 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+@@ -519,6 +519,7 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
  	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
- 	u32 bld_base, size, val;
+ 	u32 size, val;
  	bool interlaced;
 +	int w, h;
  
  	/* v35x DE: top control via MMIO, datapath sizes staged into the RCQ */
  	if (mixer->cfg->uses_rcq) {
-@@ -821,10 +822,10 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+@@ -527,10 +528,10 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 	}
  
- 	bld_base = sun8i_blender_base(mixer);
  	interlaced = !!(mode->flags & DRM_MODE_FLAG_INTERLACE);
 -	size = SUN8I_MIXER_SIZE(mode->hdisplay, mode->vdisplay);
 +	drm_mode_get_hv_timing(mode, &w, &h);
@@ -208,9 +190,9 @@ index 7425281..7055d9d 100644
 +	DRM_DEBUG_DRIVER("Updating global size W: %u H: %u\n", w, h);
  
  	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
- 		regmap_write(mixer->top_regs, SUN50I_MIXER_GLOBAL_SIZE, size);
-@@ -847,8 +848,7 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
- 			 interlaced ? "on" : "off");
+ 		mixer->global_size = size;
+@@ -564,8 +565,7 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 			 SUN8I_MIXER_BLEND_ATTR_FCOLOR(0), val);
  
  	if (mixer->cfg->has_formatter)
 -		sun50i_fmt_setup(mixer, mode->hdisplay, mode->vdisplay,
@@ -218,12 +200,12 @@ index 7425281..7055d9d 100644
 +		sun50i_fmt_setup(mixer, w, h, engine->format);
  }
  
- static bool sun8i_mixer_format_valid(struct sunxi_engine *engine, u32 format)
+ static void sun8i_mixer_vblank_quirk(struct sunxi_engine *engine,
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index 547b9d4..c78fc44 100644
+index 10116bf..d96505a 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -143,16 +143,18 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+@@ -139,16 +139,18 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
  		unsigned int scanline, required;
  		struct drm_display_mode *mode;
  		u32 hscale, vscale, fps;

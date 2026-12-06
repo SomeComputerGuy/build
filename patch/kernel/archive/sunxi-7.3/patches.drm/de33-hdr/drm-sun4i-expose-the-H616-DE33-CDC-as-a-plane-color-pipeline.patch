@@ -21,36 +21,25 @@ The register layout and the LUT bank order follow the vendor BSP
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/Makefile         |   1 +
- drivers/gpu/drm/sun4i/sun50i_cdc.c     | 481 +++++++++++++++++++++++++
- drivers/gpu/drm/sun4i/sun50i_cdc.h     |  19 +
- drivers/gpu/drm/sun4i/sun50i_planes.c  |   2 +
- drivers/gpu/drm/sun4i/sun8i_csc.c      |  17 +
- drivers/gpu/drm/sun4i/sun8i_csc.h      |   2 +
- drivers/gpu/drm/sun4i/sun8i_mixer.h    |   6 +
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  23 +-
- 8 files changed, 547 insertions(+), 4 deletions(-)
- create mode 100644 drivers/gpu/drm/sun4i/sun50i_cdc.c
- create mode 100644 drivers/gpu/drm/sun4i/sun50i_cdc.h
 
 diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
-index 01422c2e3..80fe29480 100644
+index 7b80137..b1446b1 100644
 --- a/drivers/gpu/drm/sun4i/Makefile
 +++ b/drivers/gpu/drm/sun4i/Makefile
-@@ -18,6 +18,7 @@ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy.o
+@@ -17,6 +17,7 @@ sun8i-drm-hdmi-y		+= sun8i_dw_hdmi.o
+ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy.o
  sun8i-drm-hdmi-y		+= sun8i_hdmi_phy_clk.o
  
- sun8i-mixer-y			+= sun50i_afbc.o
 +sun8i-mixer-y			+= sun50i_cdc.o
- sun8i-mixer-y			+= sun50i_shadow.o
- sun8i-mixer-y			+= sun50i_wb.o
- sun8i-mixer-y			+= sun50i_fmt.o
+ sun8i-mixer-y			+= sun8i_mixer.o sun8i_ui_layer.o \
+ 				   sun8i_vi_layer.o sun8i_ui_scaler.o \
+ 				   sun8i_vi_scaler.o sun8i_csc.o \
 diff --git a/drivers/gpu/drm/sun4i/sun50i_cdc.c b/drivers/gpu/drm/sun4i/sun50i_cdc.c
 new file mode 100644
-index 000000000..b52499173
+index 0000000..cb3650c
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun50i_cdc.c
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,527 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * H616 DE33 CDC: the colour conversion unit of VI channels 0 and 1, used by
@@ -64,7 +53,6 @@ index 000000000..b52499173
 + */
 +
 +#include <linux/math64.h>
-+#include <linux/regmap.h>
 +#include <linux/slab.h>
 +
 +#include <drm/drm_atomic.h>
@@ -76,6 +64,7 @@ index 000000000..b52499173
 +#include "sun50i_cdc.h"
 +#include "sun8i_csc.h"
 +#include "sun8i_mixer.h"
++#include "sun8i_rdma.h"
 +
 +#define SUN50I_CDC_BASE(ch)		((ch) * DE33_CH_SIZE + 0x8000)
 +#define SUN50I_CDC_CTL			0x00
@@ -89,6 +78,8 @@ index 000000000..b52499173
 +#define SUN50I_CDC_OUT_D(i)		(0x54 + 4 * (i))
 +#define SUN50I_CDC_OUT_C(r, c)		(0x60 + 0x10 * (r) + 4 * (c))
 +#define SUN50I_CDC_REG_WORDS		(0x90 / 4)
++#define SUN50I_CDC_LUT_BASE		0x1000
++#define SUN50I_CDC_LUT_END		0x7000
 +
 +/*
 + * 3D LUT: 17 nodes per axis at input codes 0, 64, ..., 1024, entries
@@ -102,6 +93,31 @@ index 000000000..b52499173
 +	0x1000, 0x1c00, 0x2800, 0x3400, 0x4000, 0x4c00, 0x5800, 0x6400,
 +};
 +
++static const struct reg_region sun50i_cdc_regions[] = {
++	{ 0x00, 1 },
++	{ 0x14, 15 },
++	{ 0x54, 15 },
++	{}
++};
++
++static const struct reg_region sun50i_cdc_lut_only_regions[] = {
++	{ 0x00, 1 },
++	{}
++};
++
++/* Bank sizes: 9 or 8 nodes per axis, by the parity of R, G and B. */
++static const struct reg_region sun50i_cdc_lut_regions[] = {
++	{ 0x1000 - SUN50I_CDC_LUT_BASE, 9 * 9 * 9 },
++	{ 0x1c00 - SUN50I_CDC_LUT_BASE, 8 * 9 * 9 },
++	{ 0x2800 - SUN50I_CDC_LUT_BASE, 9 * 8 * 9 },
++	{ 0x3400 - SUN50I_CDC_LUT_BASE, 8 * 8 * 9 },
++	{ 0x4000 - SUN50I_CDC_LUT_BASE, 9 * 9 * 8 },
++	{ 0x4c00 - SUN50I_CDC_LUT_BASE, 8 * 9 * 8 },
++	{ 0x5800 - SUN50I_CDC_LUT_BASE, 9 * 8 * 8 },
++	{ 0x6400 - SUN50I_CDC_LUT_BASE, 8 * 8 * 8 },
++	{}
++};
++
 +#define SUN50I_CDC_FRAC			17
 +#define SUN50I_CDC_COEF_MAX		(BIT(19) - 1)
 +#define SUN50I_CDC_COEF_MIN		(-(s64)BIT(19))
@@ -111,6 +127,8 @@ index 000000000..b52499173
 +	struct drm_colorop	*in_ctm;	/* NULL without CSC */
 +	struct drm_colorop	*lut;
 +	struct drm_colorop	*out_ctm;	/* NULL without CSC */
++	struct sun8i_rdma_unit	*rdma;
++	struct sun8i_rdma_unit	*lut_rdma;
 +	bool			off;		/* CTL written as 0 */
 +	bool			valid;		/* caches match the hardware */
 +	u32			regs[SUN50I_CDC_REG_WORDS];
@@ -358,7 +376,7 @@ index 000000000..b52499173
 +	if (cdc->valid && cdc->regs[reg / 4] == val)
 +		return;
 +
-+	regmap_write(layer->regs, SUN50I_CDC_BASE(layer->channel) + reg, val);
++	sun8i_rdma_write(cdc->rdma, reg, val);
 +	cdc->regs[reg / 4] = val;
 +}
 +
@@ -388,7 +406,6 @@ index 000000000..b52499173
 +				 const struct drm_color_lut32 *lut)
 +{
 +	struct sun50i_cdc *cdc = layer->cdc;
-+	u32 base = SUN50I_CDC_BASE(layer->channel);
 +	unsigned int r, g, b, i = 0;
 +
 +	for (b = 0; b < SUN50I_CDC_LUT_DIM; b++)
@@ -410,9 +427,10 @@ index 000000000..b52499173
 +
 +				if (cdc->valid && cdc->lut_hw[i] == val)
 +					continue;
-+				regmap_write(layer->regs,
-+					     base + sun50i_cdc_lut_bank[bank] + 4 * pos,
-+					     val);
++				sun8i_rdma_write(cdc->lut_rdma,
++						 sun50i_cdc_lut_bank[bank] -
++						 SUN50I_CDC_LUT_BASE + 4 * pos,
++						 val);
 +				cdc->lut_hw[i] = val;
 +			}
 +}
@@ -424,7 +442,7 @@ index 000000000..b52499173
 +	if (!cdc || cdc->off)
 +		return;
 +
-+	regmap_write(layer->regs, SUN50I_CDC_BASE(layer->channel) + SUN50I_CDC_CTL, 0);
++	sun8i_rdma_write(cdc->rdma, SUN50I_CDC_CTL, 0);
 +	cdc->off = true;
 +	cdc->valid = false;
 +}
@@ -486,8 +504,10 @@ index 000000000..b52499173
 +	return op;
 +}
 +
-+int sun50i_cdc_init(struct sun8i_layer *layer)
++int sun50i_cdc_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
++		    void __iomem *reg_base)
 +{
++	u32 base = SUN50I_CDC_BASE(layer->channel);
 +	struct drm_plane *plane = &layer->plane;
 +	struct drm_prop_enum_list pipeline;
 +	bool has_csc = layer->cfg->cdc_csc_mask & BIT(layer->channel);
@@ -497,6 +517,21 @@ index 000000000..b52499173
 +
 +	cdc = devm_kzalloc(plane->dev->dev, sizeof(*cdc), GFP_KERNEL);
 +	if (!cdc)
++		return -ENOMEM;
++
++	cdc->rdma = sun8i_rdma_add_unit(rdma, reg_base + base, 0x100000 + base,
++					SUN50I_CDC_REG_WORDS * 4,
++					has_csc ? sun50i_cdc_regions :
++						  sun50i_cdc_lut_only_regions);
++	if (!cdc->rdma)
++		return -ENOMEM;
++
++	base += SUN50I_CDC_LUT_BASE;
++	cdc->lut_rdma = sun8i_rdma_add_unit(rdma, reg_base + base,
++					    0x100000 + base,
++					    SUN50I_CDC_LUT_END - SUN50I_CDC_LUT_BASE,
++					    sun50i_cdc_lut_regions);
++	if (!cdc->lut_rdma)
 +		return -ENOMEM;
 +
 +	/* colorops left on failure are freed by drm_mode_config_cleanup() */
@@ -534,10 +569,10 @@ index 000000000..b52499173
 +}
 diff --git a/drivers/gpu/drm/sun4i/sun50i_cdc.h b/drivers/gpu/drm/sun4i/sun50i_cdc.h
 new file mode 100644
-index 000000000..c856c9a55
+index 0000000..7f957fe
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun50i_cdc.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,21 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +
 +#ifndef _SUN50I_CDC_H_
@@ -546,8 +581,10 @@ index 000000000..c856c9a55
 +struct drm_atomic_commit;
 +struct drm_plane_state;
 +struct sun8i_layer;
++struct sun8i_rdma;
 +
-+int sun50i_cdc_init(struct sun8i_layer *layer);
++int sun50i_cdc_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
++		    void __iomem *reg_base);
 +int sun50i_cdc_atomic_check(struct sun8i_layer *layer,
 +			    struct drm_atomic_commit *state,
 +			    struct drm_plane_state *plane_state);
@@ -558,7 +595,7 @@ index 000000000..c856c9a55
 +
 +#endif /* _SUN50I_CDC_H_ */
 diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
-index ce7a94bcf..b4013881d 100644
+index 8685ca2..6d6d28a 100644
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
 @@ -32,6 +32,8 @@ static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
@@ -571,11 +608,11 @@ index ce7a94bcf..b4013881d 100644
  			[0] = SUN8I_SCALER_VI_ED,
  			[1] = SUN8I_SCALER_VI_8,
 diff --git a/drivers/gpu/drm/sun4i/sun8i_csc.c b/drivers/gpu/drm/sun4i/sun8i_csc.c
-index 87a3566f1..ed2ce1455 100644
+index 806e06a..da59bf0 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_csc.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
-@@ -397,6 +397,23 @@ void sun8i_de33_csc_get_table(enum sun8i_csc_mode mode,
- 	sun8i_de33_convert_table(table, dst);
+@@ -453,6 +453,23 @@ static void sun8i_de33_convert_table(const u32 *src, u32 *dst)
+ 	dst[14] &= 0xffff;
  }
  
 +/*
@@ -595,34 +632,35 @@ index 87a3566f1..ed2ce1455 100644
 +	}
 +}
 +
- static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
+ static void sun8i_de33_ccsc_setup(struct sun8i_rdma_unit *rdma,
  				  enum sun8i_csc_mode mode,
- 				  enum drm_color_encoding encoding,
+ 				  struct drm_plane_state *state,
 diff --git a/drivers/gpu/drm/sun4i/sun8i_csc.h b/drivers/gpu/drm/sun4i/sun8i_csc.h
-index 788812cd6..7e909f1f3 100644
+index ffc20f9..e8e1cd5 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_csc.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_csc.h
-@@ -45,5 +45,7 @@ void sun8i_de3_ccsc_init(struct regmap *map);
- #define SUN8I_DE33_CSC_TABLE_LEN	15
- void sun8i_de33_csc_get_table(enum sun8i_csc_mode mode,
- 			      enum drm_color_encoding encoding, u32 *dst);
+@@ -34,5 +34,7 @@ void sun8i_csc_config(struct sun8i_layer *layer,
+ void sun8i_de3_ccsc_init(void __iomem *base);
+ int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
+ 		   void __iomem *reg_base, u32 reg_offset_base);
 +void sun8i_de33_csc_yuv2rgb(enum drm_color_encoding encoding,
 +			    enum drm_color_range range, s64 m[3][3], u32 d[3]);
  
  #endif
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index f4959f230..15873e198 100644
+index c9874a0..5943de3 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-@@ -16,6 +16,7 @@
+@@ -15,6 +15,8 @@
  #include "sunxi_engine.h"
  #include "sun55i_de.h"
  
 +struct sun50i_cdc;
- struct sun50i_shadow;
- struct sun50i_wb;
++
+ #define SUN8I_MIXER_SIZE(w, h)			(((h) - 1) << 16 | ((w) - 1))
+ #define SUN8I_MIXER_COORD(x, y)			((y) << 16 | (x))
  
-@@ -232,6 +233,8 @@ enum sun8i_scaler_type {
+@@ -231,6 +233,8 @@ struct sun8i_rdma;
   *	mode.
   * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
   *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
@@ -631,7 +669,7 @@ index f4959f230..15873e198 100644
   */
  struct sun8i_layer_cfg {
  	unsigned int	vi_scaler_num;
-@@ -239,6 +242,8 @@ struct sun8i_layer_cfg {
+@@ -238,6 +242,8 @@ struct sun8i_layer_cfg {
  	int		ccsc;
  	unsigned int	de_type;
  	unsigned int	afbc_mask;
@@ -640,16 +678,16 @@ index f4959f230..15873e198 100644
  	unsigned int	scanline_yuv[MAX_CHANNELS];
  	unsigned int	scanline_rgb[MAX_CHANNELS];
  	unsigned int	scanline_ed[MAX_CHANNELS];
-@@ -330,6 +335,7 @@ struct sun8i_layer {
+@@ -309,6 +315,7 @@ struct sun8i_layer {
+ 	int				index;
+ 	int				channel;
  	int				overlay;
- 	struct regmap			*regs;
- 	u32				afbc_base;
 +	struct sun50i_cdc		*cdc;
  	const struct sun8i_layer_cfg	*cfg;
- };
- 
+ 	struct sun8i_rdma_unit		*layer_rdma;
+ 	struct sun8i_rdma_unit		*afbc_rdma;
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index 08ec45c27..d4fb1b81f 100644
+index 39f48b4..2ab4659 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 @@ -17,6 +17,7 @@
@@ -659,16 +697,16 @@ index 08ec45c27..d4fb1b81f 100644
 +#include "sun50i_cdc.h"
  #include "sun8i_csc.h"
  #include "sun8i_mixer.h"
- #include "sun8i_vi_layer.h"
-@@ -29,6 +30,7 @@ static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
- 	regmap_write(layer->regs,
- 		     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay), 0);
+ #include "sun8i_rdma.h"
+@@ -28,6 +29,7 @@ static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
+ 	sun8i_rdma_write(layer->layer_rdma,
+ 			 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
  	sun50i_afbc_disable(layer);
 +	sun50i_cdc_disable(layer);
  }
  
  static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
-@@ -294,10 +296,14 @@ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,
+@@ -285,10 +287,14 @@ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,
  		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
  	}
  
@@ -686,8 +724,8 @@ index 08ec45c27..d4fb1b81f 100644
 +	return sun50i_cdc_atomic_check(layer, state, new_plane_state);
  }
  
- static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,
-@@ -328,6 +334,7 @@ static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,
+ static void sun8i_vi_layer_atomic_disable(struct drm_plane *plane,
+@@ -324,6 +330,7 @@ static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,
  		sun8i_csc_config(layer, new_state);
  		sun8i_vi_layer_update_buffer(layer, plane);
  	}
@@ -695,12 +733,12 @@ index 08ec45c27..d4fb1b81f 100644
  }
  
  static bool sun8i_vi_layer_format_mod_supported(struct drm_plane *plane,
-@@ -569,6 +576,14 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+@@ -610,6 +617,14 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  		return ERR_PTR(ret);
  	}
  
 +	if (layer->cfg->cdc_mask & BIT(phy_index)) {
-+		ret = sun50i_cdc_init(layer);
++		ret = sun50i_cdc_init(layer, rdma, reg_base);
 +		if (ret) {
 +			dev_err(drm->dev, "Couldn't add the colour pipeline\n");
 +			return ERR_PTR(ret);
@@ -710,6 +748,3 @@ index 08ec45c27..d4fb1b81f 100644
  	drm_plane_helper_add(&layer->plane, &sun8i_vi_layer_helper_funcs);
  
  	return layer;
--- 
-2.55.0
-

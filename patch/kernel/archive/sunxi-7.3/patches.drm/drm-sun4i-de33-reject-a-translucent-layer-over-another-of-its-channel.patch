@@ -11,15 +11,13 @@ below the channel. Reject such a state.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 21 +++++++++++++++++----
- 1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 9dd2394..fc92e05 100644
+index e3873ac..4aa21cf 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -621,6 +621,13 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
- 		sun50i_wb_vblank(wb, mixer, cur_line);
+@@ -305,6 +305,13 @@ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format)
+ 	return -EINVAL;
  }
  
 +static bool sun8i_plane_opaque(const struct drm_plane_state *st)
@@ -32,7 +30,7 @@ index 9dd2394..fc92e05 100644
  /*
   * A DE33 plane that lies wholly behind an opaque plane of its CRTC is not
   * fetched: none of its pixels reach the output, and reading a 3840x2160
-@@ -653,9 +660,7 @@ static bool sun8i_plane_shown(struct drm_atomic_commit *state,
+@@ -337,9 +344,7 @@ static bool sun8i_plane_shown(struct drm_atomic_commit *state,
  		      plane->state;
  		if (top->crtc != st->crtc || !top->visible ||
  		    top->normalized_zpos <= st->normalized_zpos ||
@@ -43,7 +41,7 @@ index 9dd2394..fc92e05 100644
  			continue;
  
  		if (top->dst.x1 <= st->dst.x1 && top->dst.y1 <= st->dst.y1 &&
-@@ -788,7 +793,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -472,7 +477,7 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  	struct sun8i_ovl ovl;
  	u32 sw0, sh0, dw0, dh0;
  	const char *why;
@@ -52,7 +50,7 @@ index 9dd2394..fc92e05 100644
  
  	/* also what a covered layer needs once it is uncovered */
  	sun8i_layer_ovl(layer, state, crtc, &ovl, true);
-@@ -835,6 +840,14 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -519,6 +524,14 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  		if ((u64)dx * sw % dw || (u64)dy * sh % dh)
  			goto reject;
  

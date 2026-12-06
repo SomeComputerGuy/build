@@ -265,16 +265,14 @@ Subject: [ARCHEOLOGY] sun55iw3: HDMI display pipeline (DE33/RCQ), PCIe/NVMe on
 > X-Git-Archeology:   Subject: sun55iw3: HDMI display pipeline (DE33/RCQ), PCIe/NVMe on U-Boot 2026.07 and board support (#10587)
 > X-Git-Archeology:
 ---
- drivers/gpu/drm/sun4i/sun4i_crtc.c | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-index 111111111111..222222222222 100644
+index 9b6d4b7..24c9c65 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-@@ -127,10 +127,10 @@ static void sun4i_crtc_atomic_disable(struct drm_crtc *crtc,
- 
- 	DRM_DEBUG_DRIVER("Disabling the CRTC\n");
+@@ -164,10 +164,10 @@ static void sun4i_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	sunxi_engine_sync(scrtc->engine);
+ 	sunxi_engine_wait_for_scanout(scrtc->engine, crtc);
  
 -	drm_crtc_vblank_off(crtc);
 -
@@ -285,6 +283,3 @@ index 111111111111..222222222222 100644
  	if (crtc->state->event && !crtc->state->active) {
  		spin_lock_irq(&crtc->dev->event_lock);
  		drm_crtc_send_vblank_event(crtc, crtc->state->event);
--- 
-Armbian
-

@@ -1,0 +1,176 @@
+From bd646ef59159daefb149a9b3299143f04a46cd4f Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 19 Jul 2026 16:12:42 +0200
+Subject: [PATCH 228/273] drm/sun4i: Drop layer regmap plumbing
+
+All layer, scaler and CSC registers are written through their register
+shadows now, so the regmap passed to the layer init functions and the
+planes MMIO regmap have no users left. Remove them.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index cd6a2f1..ba161b2 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -94,13 +94,13 @@ sun50i_planes_setup(struct device *dev, struct drm_device *drm,
+ 			type = DRM_PLANE_TYPE_OVERLAY;
+ 
+ 		if (phy_ch < UI_PLANE_OFFSET)
+-			layer = sun8i_vi_layer_init_one(drm, type, planes->regs,
+-							i, phy_ch, map->num_ch,
++			layer = sun8i_vi_layer_init_one(drm, type, i, phy_ch,
++							map->num_ch,
+ 							&quirks->cfg, rdma,
+ 							planes->base);
+ 		else
+-			layer = sun8i_ui_layer_init_one(drm, type, planes->regs,
+-							i, phy_ch, map->num_ch,
++			layer = sun8i_ui_layer_init_one(drm, type, i, phy_ch,
++							map->num_ch,
+ 							&quirks->cfg, rdma,
+ 							planes->base);
+ 
+@@ -149,14 +149,6 @@ static void sun50i_planes_init_mapping(struct sun50i_planes *planes)
+ 	}
+ }
+ 
+-static const struct regmap_config sun50i_planes_regmap_config = {
+-	.name		= "planes",
+-	.reg_bits	= 32,
+-	.val_bits	= 32,
+-	.reg_stride	= 4,
+-	.max_register	= 0x17fffc,
+-};
+-
+ static int sun50i_planes_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -180,11 +172,6 @@ static int sun50i_planes_probe(struct platform_device *pdev)
+ 	if (IS_ERR(planes->base))
+ 		return PTR_ERR(planes->base);
+ 
+-	planes->regs = devm_regmap_init_mmio(dev, planes->base,
+-					     &sun50i_planes_regmap_config);
+-	if (IS_ERR(planes->regs))
+-		return PTR_ERR(planes->regs);
+-
+ 	dev_set_drvdata(dev, planes);
+ 
+ 	sun50i_planes_init_mapping(planes);
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.h b/drivers/gpu/drm/sun4i/sun50i_planes.h
+index e4e4ef1..b167c29 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.h
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.h
+@@ -29,7 +29,6 @@ struct sun50i_planes_quirks {
+ };
+ 
+ struct sun50i_planes {
+-	struct regmap				*regs;
+ 	struct regmap				*mapping;
+ 	const struct sun50i_planes_quirks	*quirks;
+ 	void __iomem				*base;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index b4fca1b..2a7d7cd 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -367,8 +367,7 @@ static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
+ 		else
+ 			type = DRM_PLANE_TYPE_OVERLAY;
+ 
+-		layer = sun8i_vi_layer_init_one(drm, type, mixer->engine.regs,
+-						i, i, plane_cnt,
++		layer = sun8i_vi_layer_init_one(drm, type, i, i, plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+ 						mixer->rdma, mixer->base);
+ 		if (IS_ERR(layer)) {
+@@ -389,8 +388,8 @@ static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
+ 		else if (i == (mixer->cfg->ui_num - 1))
+ 			type = DRM_PLANE_TYPE_CURSOR;
+ 
+-		layer = sun8i_ui_layer_init_one(drm, type, mixer->engine.regs,
+-						index, index, plane_cnt,
++		layer = sun8i_ui_layer_init_one(drm, type, index, index,
++						plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+ 						mixer->rdma, mixer->base);
+ 		if (IS_ERR(layer)) {
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index 9d2cd8c..8c62fb5 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -250,7 +250,6 @@ struct sun8i_layer {
+ 	int				index;
+ 	int				channel;
+ 	int				overlay;
+-	struct regmap			*regs;
+ 	const struct sun8i_layer_cfg	*cfg;
+ 	struct sun8i_rdma_unit		*layer_rdma;
+ 	struct sun8i_rdma_unit		*fcc_rdma;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+index 8926476..cdf4e20 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -243,7 +243,6 @@ static const struct reg_region ui_regions[] = {
+ 
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+-					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+@@ -262,7 +261,6 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 	layer->index = index;
+ 	layer->channel = phy_index;
+ 	layer->overlay = 0;
+-	layer->regs = regs;
+ 	layer->cfg = cfg;
+ 
+ 	ch_base = sun8i_channel_base(layer);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+index eac2d0e..69a430c 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -48,7 +48,6 @@ struct sun8i_layer;
+ 
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+-					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+index 4e4cdb9..0c9955f 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -414,7 +414,6 @@ static const struct reg_region fcc_regions[] = {
+ 
+ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+-					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+@@ -436,7 +435,6 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 	layer->index = index;
+ 	layer->channel = phy_index;
+ 	layer->overlay = 0;
+-	layer->regs = regs;
+ 	layer->cfg = cfg;
+ 
+ 	ch_base = sun8i_channel_base(layer);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+index a31ed45..4f8efd5 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -50,7 +50,6 @@ struct sun8i_layer;
+ 
+ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+-					    struct regmap *regs,
+ 					    int index, int phy_index,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+-- 
+2.51.0

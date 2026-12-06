@@ -11,15 +11,13 @@ one plane per channel this is what the plane loop programmed so far.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 90 +++++++++++++++++++++++------
- 1 file changed, 73 insertions(+), 17 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 7055d9db4..5ad4a9773 100644
+index 8acd676..1e3155d 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -617,15 +617,26 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
- 		sun50i_wb_vblank(wb, mixer, cur_line);
+@@ -301,14 +301,25 @@ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format)
+ 	return -EINVAL;
  }
  
 +/* the planes of one channel on the CRTC being committed */
@@ -36,7 +34,6 @@ index 7055d9db4..5ad4a9773 100644
  			       struct drm_atomic_commit *state)
  {
  	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
- 	u32 bld_base = sun8i_blender_base(mixer);
 +	struct sun8i_mixer_chan chans[MAX_CHANNELS];
  	struct drm_plane_state *plane_state;
  	struct drm_plane *plane;
@@ -45,7 +42,7 @@ index 7055d9db4..5ad4a9773 100644
  
  	if (mixer->hw_preconfigured && engine->id == 0) {
  		struct sun4i_tcon* tcon;
-@@ -678,10 +689,12 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -361,10 +372,12 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		return;
  	}
  
@@ -59,7 +56,7 @@ index 7055d9db4..5ad4a9773 100644
  
  		if (!(plane->possible_crtcs & drm_crtc_mask(crtc)))
  			continue;
-@@ -690,23 +703,34 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -373,23 +386,34 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		if (!plane_state)
  			plane_state = plane->state;
  
@@ -104,7 +101,7 @@ index 7055d9db4..5ad4a9773 100644
  
  		/*
  		 * Tell the blender whether the pipe already carries
-@@ -716,16 +740,48 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -399,16 +423,48 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		 * without pixel alpha keep the non-pre-multiplied path, which
  		 * their global alpha relies on.
  		 */
@@ -149,13 +146,13 @@ index 7055d9db4..5ad4a9773 100644
 +		if (ch->premul)
 +			premul |= SUN8I_MIXER_BLEND_PREMULTIPLY_EN(pipe);
  
- 		regmap_write(engine->regs,
--			     SUN8I_MIXER_BLEND_ATTR_COORD(bld_base, zpos),
-+			     SUN8I_MIXER_BLEND_ATTR_COORD(bld_base, pipe),
- 			     SUN8I_MIXER_COORD(x, y));
- 		regmap_write(engine->regs,
--			     SUN8I_MIXER_BLEND_ATTR_INSIZE(bld_base, zpos),
-+			     SUN8I_MIXER_BLEND_ATTR_INSIZE(bld_base, pipe),
- 			     SUN8I_MIXER_SIZE(w, h));
+ 		sun8i_rdma_write(mixer->blender_rdma,
+-				 SUN8I_MIXER_BLEND_ATTR_COORD(zpos),
++				 SUN8I_MIXER_BLEND_ATTR_COORD(pipe),
+ 				 SUN8I_MIXER_COORD(x, y));
+ 		sun8i_rdma_write(mixer->blender_rdma,
+-				 SUN8I_MIXER_BLEND_ATTR_INSIZE(zpos),
++				 SUN8I_MIXER_BLEND_ATTR_INSIZE(pipe),
+ 				 SUN8I_MIXER_SIZE(w, h));
  	}
  

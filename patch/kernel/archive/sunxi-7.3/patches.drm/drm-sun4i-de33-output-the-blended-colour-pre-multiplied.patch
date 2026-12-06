@@ -15,33 +15,30 @@ picture; where the result is opaque nothing changes.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 3 +++
- drivers/gpu/drm/sun4i/sun8i_mixer.h | 1 +
- 2 files changed, 4 insertions(+)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index baa31f2..3c37c1a 100644
+index feeee54..b56d587 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -1163,6 +1163,9 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+@@ -867,6 +867,9 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
  	else
  		val = 0;
  
 +	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
 +		val |= SUN8I_MIXER_BLEND_OUTCTL_PREMULTI;
 +
- 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_OUTCTL(bld_base), val);
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_OUTCTL, val);
  
- 	DRM_DEBUG_DRIVER("Switching display mixer interlaced mode %s\n",
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index b379d45..e67dc9a 100644
+index 8a71118..32f69b9 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-@@ -113,6 +113,7 @@ struct sun50i_wb;
+@@ -111,6 +111,7 @@ struct sun50i_cdc;
  #define SUN8I_MIXER_BLEND_ROUTE_PIPE_MSK(n)	(0xf << ((n) << 2))
  #define SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(n)	((n) << 2)
  
 +#define SUN8I_MIXER_BLEND_OUTCTL_PREMULTI	BIT(0)
  #define SUN8I_MIXER_BLEND_OUTCTL_INTERLACED	BIT(1)
- #define SUN50I_MIXER_BLEND_OUTCTL_FMT_SPACE_MASK	GENMASK(9, 8)
- #define SUN50I_MIXER_BLEND_OUTCTL_FMT_SPACE_YUV	BIT(8)
+ 
+ #define SUN50I_MIXER_BLEND_CSC_CTL_EN(ch)	BIT(ch)

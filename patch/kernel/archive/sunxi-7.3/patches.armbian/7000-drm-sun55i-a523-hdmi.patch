@@ -265,22 +265,9 @@ Subject: [ARCHEOLOGY] sun55iw3: HDMI display pipeline (DE33/RCQ), PCIe/NVMe on
 > X-Git-Archeology:   Subject: sun55iw3: HDMI display pipeline (DE33/RCQ), PCIe/NVMe on U-Boot 2026.07 and board support (#10587)
 > X-Git-Archeology:
 ---
- drivers/gpu/drm/sun4i/Makefile           |    1 +
- drivers/gpu/drm/sun4i/sun4i_backend.c    |    3 +-
- drivers/gpu/drm/sun4i/sun4i_tcon.c       |   80 +-
- drivers/gpu/drm/sun4i/sun55i_de.c        | 1136 ++++++++++
- drivers/gpu/drm/sun4i/sun55i_de.h        |  161 ++
- drivers/gpu/drm/sun4i/sun55i_de_scaler.h |  206 ++
- drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h    |    1 +
- drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c   |  440 +++-
- drivers/gpu/drm/sun4i/sun8i_mixer.c      |  125 +-
- drivers/gpu/drm/sun4i/sun8i_mixer.h      |   31 +
- drivers/gpu/drm/sun4i/sunxi_engine.h     |    6 +-
- drivers/iommu/sun50i-iommu.c             |   72 +-
- 12 files changed, 2245 insertions(+), 17 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
-index 111111111111..222222222222 100644
+index 37d3318..2571ba4 100644
 --- a/drivers/gpu/drm/sun4i/Makefile
 +++ b/drivers/gpu/drm/sun4i/Makefile
 @@ -20,6 +20,7 @@ sun8i-drm-hdmi-y		+= sun8i_hdmi_phy_clk.o
@@ -288,14 +275,14 @@ index 111111111111..222222222222 100644
  				   sun8i_vi_layer.o sun8i_ui_scaler.o \
  				   sun8i_vi_scaler.o sun8i_csc.o \
 +				   sun55i_de.o \
- 				   sun50i_planes.o
+ 				   sun50i_afbc.o sun50i_planes.o sun8i_rdma.o
  
  sun4i-tcon-y			+= sun4i_crtc.o
 diff --git a/drivers/gpu/drm/sun4i/sun4i_backend.c b/drivers/gpu/drm/sun4i/sun4i_backend.c
-index 111111111111..222222222222 100644
+index d2fedd2..40e788b 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_backend.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_backend.c
-@@ -611,7 +611,8 @@ static int sun4i_backend_atomic_check(struct sunxi_engine *engine,
+@@ -616,7 +616,8 @@ static int sun4i_backend_atomic_check(struct sunxi_engine *engine,
  	return 0;
  }
  
@@ -306,7 +293,7 @@ index 111111111111..222222222222 100644
  	struct sun4i_backend *backend = engine_to_sun4i_backend(engine);
  	struct sun4i_frontend *frontend = backend->frontend;
 diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
-index 111111111111..222222222222 100644
+index 1d0a74f..b0fb06c 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
 @@ -42,6 +42,50 @@
@@ -383,8 +370,8 @@ index 111111111111..222222222222 100644
  }
  EXPORT_SYMBOL(sun4i_tcon_enable_vblank);
  
-@@ -860,7 +920,7 @@ static irqreturn_t sun4i_tcon_handler(int irq, void *private)
- 	struct drm_device *drm = tcon->drm;
+@@ -845,7 +905,7 @@ static irqreturn_t sun4i_tcon_handler(int irq, void *private)
+ 	struct sun4i_tcon *tcon = private;
  	struct sun4i_crtc *scrtc = tcon->crtc;
  	struct sunxi_engine *engine = scrtc->engine;
 -	unsigned int status;
@@ -392,7 +379,7 @@ index 111111111111..222222222222 100644
  
  	regmap_read(tcon->regs, SUN4I_TCON_GINT0_REG, &status);
  
-@@ -883,8 +943,24 @@ static irqreturn_t sun4i_tcon_handler(int irq, void *private)
+@@ -868,8 +928,24 @@ static irqreturn_t sun4i_tcon_handler(int irq, void *private)
  			   SUN4I_TCON_GINT0_TCON0_TRI_FINISH_INT,
  			   0);
  
@@ -420,7 +407,7 @@ index 111111111111..222222222222 100644
  }
 diff --git a/drivers/gpu/drm/sun4i/sun55i_de.c b/drivers/gpu/drm/sun4i/sun55i_de.c
 new file mode 100644
-index 000000000000..111111111111
+index 0000000..d20252a
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun55i_de.c
 @@ -0,0 +1,1136 @@
@@ -1562,7 +1549,7 @@ index 000000000000..111111111111
 +}
 diff --git a/drivers/gpu/drm/sun4i/sun55i_de.h b/drivers/gpu/drm/sun4i/sun55i_de.h
 new file mode 100644
-index 000000000000..111111111111
+index 0000000..ca97db9
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun55i_de.h
 @@ -0,0 +1,161 @@
@@ -1729,7 +1716,7 @@ index 000000000000..111111111111
 +#endif /* _SUN55I_DE_H_ */
 diff --git a/drivers/gpu/drm/sun4i/sun55i_de_scaler.h b/drivers/gpu/drm/sun4i/sun55i_de_scaler.h
 new file mode 100644
-index 000000000000..111111111111
+index 0000000..0f9bc8c
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun55i_de_scaler.h
 @@ -0,0 +1,206 @@
@@ -1940,7 +1927,7 @@ index 000000000000..111111111111
 +
 +#endif /* _SUN55I_DE_SCALER_H_ */
 diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
-index 111111111111..222222222222 100644
+index ab80d52..df94f83 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
 @@ -154,6 +154,7 @@ struct sun8i_hdmi_phy_variant {
@@ -1952,7 +1939,7 @@ index 111111111111..222222222222 100644
  };
  
 diff --git a/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c b/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c
-index 111111111111..222222222222 100644
+index f65db53..23dbac1 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_hdmi_phy.c
 @@ -4,6 +4,7 @@
@@ -2438,7 +2425,7 @@ index 111111111111..222222222222 100644
  	if (IS_ERR(phy->regs))
  		return dev_err_probe(dev, PTR_ERR(phy->regs),
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 111111111111..222222222222 100644
+index 1b92986..56b34ed 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 @@ -8,6 +8,7 @@
@@ -2447,9 +2434,9 @@ index 111111111111..222222222222 100644
  #include <linux/component.h>
 +#include <linux/delay.h>
  #include <linux/dma-mapping.h>
+ #include <linux/iopoll.h>
  #include <linux/module.h>
- #include <linux/of.h>
-@@ -305,6 +306,28 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -335,6 +336,28 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  
  	DRM_DEBUG_DRIVER("Committing changes\n");
  
@@ -2478,8 +2465,8 @@ index 111111111111..222222222222 100644
  	drm_for_each_plane(plane, state->dev) {
  		struct sun8i_layer *layer = plane_to_sun8i_layer(plane);
  		int w, h, x, y, zpos;
-@@ -424,6 +447,12 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
- 	u32 bld_base, size, val;
+@@ -494,6 +517,12 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 	u32 size, val;
  	bool interlaced;
  
 +	/* v35x DE: top control via MMIO, datapath sizes staged into the RCQ */
@@ -2488,10 +2475,10 @@ index 111111111111..222222222222 100644
 +		return;
 +	}
 +
- 	bld_base = sun8i_blender_base(mixer);
  	interlaced = !!(mode->flags & DRM_MODE_FLAG_INTERLACE);
  	size = SUN8I_MIXER_SIZE(mode->hdisplay, mode->vdisplay);
-@@ -450,6 +479,16 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 
+@@ -521,6 +550,16 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
  			 interlaced ? "on" : "off");
  }
  
@@ -2507,17 +2494,17 @@ index 111111111111..222222222222 100644
 +
  static void sun8i_mixer_apply_color_correction(struct sunxi_engine *engine)
  {
- 	DRM_DEBUG_DRIVER("Applying RGB to YUV color correction\n");
-@@ -472,6 +511,7 @@ static const struct sunxi_engine_ops sun8i_engine_ops = {
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
+@@ -547,6 +586,7 @@ static const struct sunxi_engine_ops sun8i_engine_ops = {
  	.mode_set		= sun8i_mixer_mode_set,
  	.apply_color_correction	= sun8i_mixer_apply_color_correction,
  	.disable_color_correction = sun8i_mixer_disable_color_correction,
 +	.vblank_quirk		= sun8i_mixer_vblank_quirk,
  };
  
- static const struct sunxi_engine_ops sun50i_engine_ops = {
-@@ -496,6 +536,19 @@ static const struct regmap_config sun8i_top_regmap_config = {
- 	.max_register	= 0x3c,
+ static void sun8i_mixer_sync(struct sunxi_engine *engine)
+@@ -586,6 +626,27 @@ static const struct sunxi_engine_ops sun50i_de3_engine_ops = {
+ 	.mode_set	  = sun8i_mixer_mode_set,
  };
  
 +/*
@@ -2525,6 +2512,14 @@ index 111111111111..222222222222 100644
 + * ASYNC_BRIDGE, BUF_DEPTH. This range overlaps the de33-clk "clock@8000" node,
 + * so it is mapped without an exclusive request (see the bind).
 + */
++static const struct regmap_config sun8i_top_regmap_config = {
++	.name		= "top",
++	.reg_bits	= 32,
++	.val_bits	= 32,
++	.reg_stride	= 4,
++	.max_register	= 0x3c,
++};
++
 +static const struct regmap_config sun8i_detop_regmap_config = {
 +	.name		= "detop",
 +	.reg_bits	= 32,
@@ -2536,8 +2531,8 @@ index 111111111111..222222222222 100644
  static int sun8i_mixer_of_get_id(struct device_node *node)
  {
  	struct device_node *ep, *remote;
-@@ -522,6 +575,17 @@ static void sun8i_mixer_init(struct sun8i_mixer *mixer)
- 	struct regmap *top_regs;
+@@ -612,6 +673,17 @@ static int sun8i_mixer_init(struct sun8i_mixer *mixer)
+ 	u32 reg_offset = 0;
  	int plane_cnt, i;
  
 +	/*
@@ -2548,13 +2543,21 @@ index 111111111111..222222222222 100644
 +	 */
 +	if (mixer->cfg->uses_rcq) {
 +		mixer->de_bg_color = 0xff00ff00;
-+		return;
++		return 0;
 +	}
 +
  	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
- 		top_regs = mixer->top_regs;
- 	else
-@@ -584,6 +648,9 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+ 		reg_offset = 0x280000 + mixer->engine.id * 0x20000;
+ 
+@@ -686,6 +758,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+ 	struct drm_device *drm = data;
+ 	struct sun4i_drv *drv = drm->dev_private;
+ 	struct sun8i_mixer *mixer;
++	bool de33_rcq;
+ 	int i, ret;
+ 
+ 	/*
+@@ -705,6 +778,9 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
  	if (!mixer)
  		return -ENOMEM;
  	dev_set_drvdata(dev, mixer);
@@ -2564,21 +2567,38 @@ index 111111111111..222222222222 100644
  	mixer->engine.node = dev->of_node;
  	mixer->drv = drv;
  
-@@ -622,7 +689,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+@@ -743,13 +819,16 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
  	if (!mixer->cfg)
  		return -EINVAL;
  
 -	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
 +	if (mixer->cfg->de_type == SUN8I_MIXER_DE33 && !mixer->cfg->uses_rcq)
  		mixer->engine.ops = &sun50i_engine_ops;
+ 	else if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		mixer->engine.ops = &sun50i_de3_engine_ops;
  	else
  		mixer->engine.ops = &sun8i_engine_ops;
-@@ -651,6 +718,29 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
- 		}
+ 
++	de33_rcq = mixer->cfg->de_type == SUN8I_MIXER_DE33 &&
++		   !mixer->cfg->uses_rcq;
++
+ 	mixer->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(mixer->base))
+ 		return PTR_ERR(mixer->base);
+@@ -760,6 +839,37 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+ 			return PTR_ERR(mixer->top);
  	}
  
 +	if (mixer->cfg->uses_rcq) {
 +		struct resource *res;
++		void __iomem *regs;
++
++		mixer->top_regs = devm_regmap_init_mmio(dev, mixer->top,
++							&sun8i_top_regmap_config);
++		if (IS_ERR(mixer->top_regs)) {
++			dev_err(dev, "Couldn't create the top regmap\n");
++			return PTR_ERR(mixer->top_regs);
++		}
 +
 +		/*
 +		 * The DE top mux/control block overlaps the de33-clk node, so
@@ -2603,7 +2623,7 @@ index 111111111111..222222222222 100644
  	mixer->reset = devm_reset_control_get(dev, NULL);
  	if (IS_ERR(mixer->reset)) {
  		dev_err(dev, "Couldn't get our reset line\n");
-@@ -691,7 +781,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+@@ -800,7 +910,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
  
  	clk_prepare_enable(mixer->mod_clk);
  
@@ -2612,8 +2632,20 @@ index 111111111111..222222222222 100644
  		struct platform_device *pdev;
  		struct device_node *np;
  		void *data;
-@@ -753,6 +843,14 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
- 	sun8i_mixer_init(mixer);
+@@ -836,9 +946,8 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+ 	}
+ 
+ 	mixer->rdma = sun8i_rdma_init(mixer->planes_dev ?: dev,
+-				      mixer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-				      mixer->top + 0x10 : NULL,
+-				      mixer->cfg->de_type == SUN8I_MIXER_DE33);
++				      de33_rcq ? mixer->top + 0x10 : NULL,
++				      de33_rcq);
+ 	if (!mixer->rdma) {
+ 		ret = -ENOMEM;
+ 		if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
+@@ -879,6 +988,14 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
+ 
  	} /* hw_preconfigured */
  
 +	if (mixer->cfg->uses_rcq) {
@@ -2624,19 +2656,19 @@ index 111111111111..222222222222 100644
 +		}
 +	}
 +
- 	return 0;
+ 	ret = sun8i_mixer_init(mixer);
+ 	if (ret) {
+ 		list_del(&mixer->engine.list);
+@@ -910,7 +1027,7 @@ static void sun8i_mixer_unbind(struct device *dev, struct device *master,
  
- err_disable_mod_clk:
-@@ -771,7 +869,7 @@ static void sun8i_mixer_unbind(struct device *dev, struct device *master,
- 
- 	list_del(&mixer->engine.list);
+ 	sun8i_rdma_deinit(mixer->rdma);
  
 -	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
 +	if (mixer->cfg->de_type == SUN8I_MIXER_DE33 && !mixer->cfg->uses_rcq)
  		put_device(mixer->planes_dev);
  
  	clk_disable_unprepare(mixer->mod_clk);
-@@ -987,6 +1085,29 @@ static const struct sun8i_mixer_cfg sun50i_h616_mixer0_cfg = {
+@@ -1186,6 +1303,29 @@ static const struct sun8i_mixer_cfg sun50i_h616_mixer0_cfg = {
  	.mod_rate	= 600000000,
  };
  
@@ -2666,7 +2698,7 @@ index 111111111111..222222222222 100644
  static const struct of_device_id sun8i_mixer_of_table[] = {
  	{
  		.compatible = "allwinner,sun8i-a83t-de2-mixer-0",
-@@ -1040,6 +1161,10 @@ static const struct of_device_id sun8i_mixer_of_table[] = {
+@@ -1239,6 +1379,10 @@ static const struct of_device_id sun8i_mixer_of_table[] = {
  		.compatible = "allwinner,sun50i-h616-de33-mixer-0",
  		.data = &sun50i_h616_mixer0_cfg,
  	},
@@ -2678,10 +2710,10 @@ index 111111111111..222222222222 100644
  };
  MODULE_DEVICE_TABLE(of, sun8i_mixer_of_table);
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index 111111111111..222222222222 100644
+index bec78d2..8c835a9 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include <drm/drm_plane.h>
  
  #include "sunxi_engine.h"
@@ -2689,7 +2721,7 @@ index 111111111111..222222222222 100644
  
  #define SUN8I_MIXER_SIZE(w, h)			(((h) - 1) << 16 | ((w) - 1))
  #define SUN8I_MIXER_COORD(x, y)			((y) << 16 | (x))
-@@ -24,6 +25,28 @@
+@@ -25,6 +26,28 @@
  #define SUN50I_MIXER_GLOBAL_SIZE		0x8
  #define SUN50I_MIXER_GLOBAL_CLK			0xc
  
@@ -2718,7 +2750,7 @@ index 111111111111..222222222222 100644
  #define SUN8I_MIXER_GLOBAL_CTL_RT_EN		BIT(0)
  
  #define SUN8I_MIXER_GLOBAL_DBUFF_ENABLE		BIT(0)
-@@ -208,6 +231,8 @@ struct sun8i_mixer_cfg {
+@@ -236,6 +259,8 @@ struct sun8i_mixer_cfg {
  	int			ui_num;
  	unsigned int		de_type;
  	unsigned long		mod_rate;
@@ -2727,13 +2759,14 @@ index 111111111111..222222222222 100644
  };
  
  struct sun8i_mixer {
-@@ -224,6 +249,12 @@ struct sun8i_mixer {
- 	struct device			*planes_dev;
+@@ -258,6 +283,13 @@ struct sun8i_mixer {
+ 	void __iomem			*top;
  	struct sun4i_drv		*drv;
  	bool				hw_preconfigured;
 +
 +	/* v35x DE (only when cfg->uses_rcq) */
 +	struct device			*dev;
++	struct regmap			*top_regs;	/* v35x DE top, RCQ trigger */
 +	struct regmap			*detop_regs;	/* DE top mux/control 0x8000 */
 +	struct sun55i_de		*de;		/* RCQ engine state */
 +	u32				de_bg_color;	/* background (AARRGGBB) */
@@ -2741,10 +2774,10 @@ index 111111111111..222222222222 100644
  
  enum {
 diff --git a/drivers/gpu/drm/sun4i/sunxi_engine.h b/drivers/gpu/drm/sun4i/sunxi_engine.h
-index 111111111111..222222222222 100644
+index a82b4c9..fe5e402 100644
 --- a/drivers/gpu/drm/sun4i/sunxi_engine.h
 +++ b/drivers/gpu/drm/sun4i/sunxi_engine.h
-@@ -110,8 +110,12 @@ struct sunxi_engine_ops {
+@@ -133,8 +133,12 @@ struct sunxi_engine_ops {
  	 * possible.
  	 *
  	 * This function is optional.
@@ -2759,7 +2792,7 @@ index 111111111111..222222222222 100644
  	/**
  	 * @mode_set:
 diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
-index 111111111111..222222222222 100644
+index be3f1ce..4d178ab 100644
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
 @@ -19,6 +19,7 @@
@@ -2899,6 +2932,3 @@ index 111111111111..222222222222 100644
  	{ /* sentinel */ },
  };
  MODULE_DEVICE_TABLE(of, sun50i_iommu_dt);
--- 
-Armbian
-

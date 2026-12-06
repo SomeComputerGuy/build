@@ -43,17 +43,12 @@ non-pre-multiplied.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c    | 18 +++++++++++++++++-
- drivers/gpu/drm/sun4i/sun8i_mixer.h    | 19 ++++++++++++++++++-
- drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 19 ++++++++++++++++---
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 22 +++++++++++++++++++---
- 4 files changed, 70 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 111111111111..222222222222 100644
+index 9b8e4bf..9389f0b 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -19,6 +19,7 @@
+@@ -20,6 +20,7 @@
  
  #include <drm/drm_atomic.h>
  #include <drm/drm_atomic_helper.h>
@@ -61,8 +56,8 @@ index 111111111111..222222222222 100644
  #include <drm/drm_crtc.h>
  #include <drm/drm_framebuffer.h>
  #include <drm/drm_gem_dma_helper.h>
-@@ -265,7 +266,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
- 	u32 bld_base = sun8i_blender_base(mixer);
+@@ -293,7 +294,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
  	struct drm_plane_state *plane_state;
  	struct drm_plane *plane;
 -	u32 route = 0, pipe_en = 0;
@@ -70,7 +65,7 @@ index 111111111111..222222222222 100644
  
  	if (mixer->hw_preconfigured && engine->id == 0) {
  		struct sun4i_tcon* tcon;
-@@ -326,6 +327,19 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -354,6 +355,19 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		route |= layer->index << SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(zpos);
  		pipe_en |= SUN8I_MIXER_BLEND_PIPE_CTL_EN(zpos);
  
@@ -87,20 +82,20 @@ index 111111111111..222222222222 100644
 +		    plane_state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
 +			premul |= SUN8I_MIXER_BLEND_PREMULTIPLY_EN(zpos);
 +
- 		regmap_write(engine->regs,
- 			     SUN8I_MIXER_BLEND_ATTR_COORD(bld_base, zpos),
- 			     SUN8I_MIXER_COORD(x, y));
-@@ -335,6 +349,8 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
- 	}
+ 		sun8i_rdma_write(mixer->blender_rdma,
+ 				 SUN8I_MIXER_BLEND_ATTR_COORD(zpos),
+ 				 SUN8I_MIXER_COORD(x, y));
+@@ -364,6 +378,8 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  
- 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_ROUTE(bld_base), route);
-+	regmap_write(engine->regs, SUN8I_MIXER_BLEND_PREMULTIPLY(bld_base),
-+		     premul);
- 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_PIPE_CTL(bld_base),
- 		     pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
- 
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_ROUTE, route);
++	sun8i_rdma_write(mixer->blender_rdma,
++			 SUN8I_MIXER_BLEND_PREMULTIPLY, premul);
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_PIPE_CTL,
+ 			 pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index 111111111111..222222222222 100644
+index 34cee31..f7ee36a 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
 @@ -9,6 +9,7 @@
@@ -111,7 +106,7 @@ index 111111111111..222222222222 100644
  #include <drm/drm_plane.h>
  
  #include "sunxi_engine.h"
-@@ -64,9 +65,20 @@
+@@ -65,9 +66,20 @@
  #define SUN8I_MIXER_BLEND_PIPE_CTL_EN(pipe)	BIT(8 + pipe)
  #define SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(pipe)	BIT(pipe)
  
@@ -133,7 +128,7 @@ index 111111111111..222222222222 100644
  #define SUN8I_MIXER_BLEND_MODE_DEF		0x03010301
  
  #define SUN8I_MIXER_BLEND_ROUTE_PIPE_MSK(n)	(0xf << ((n) << 2))
-@@ -256,6 +268,11 @@ plane_to_sun8i_layer(struct drm_plane *plane)
+@@ -267,6 +279,11 @@ plane_to_sun8i_layer(struct drm_plane *plane)
  	return container_of(plane, struct sun8i_layer, plane);
  }
  
@@ -146,10 +141,10 @@ index 111111111111..222222222222 100644
  engine_to_sun8i_mixer(struct sunxi_engine *engine)
  {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-index 111111111111..222222222222 100644
+index 17ee5d7..575a57b 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-@@ -46,9 +46,15 @@ static void sun8i_ui_layer_update_attributes(struct sun8i_layer *layer,
+@@ -44,9 +44,15 @@ static void sun8i_ui_layer_update_attributes(struct sun8i_layer *layer,
  	sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
  
  	val = SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA(state->alpha >> 8);
@@ -168,7 +163,7 @@ index 111111111111..222222222222 100644
  	val |= hw_fmt << SUN8I_MIXER_CHAN_UI_LAYER_ATTR_FBFMT_OFFSET;
  	val |= SUN8I_MIXER_CHAN_UI_LAYER_ATTR_EN;
  
-@@ -283,6 +289,13 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+@@ -306,6 +312,13 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
  		return ERR_PTR(ret);
  	}
  
@@ -183,10 +178,10 @@ index 111111111111..222222222222 100644
  					     0, plane_cnt - 1);
  	if (ret) {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index 111111111111..222222222222 100644
+index ac3ad02..39f48b4 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -48,9 +48,15 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
+@@ -46,9 +46,15 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
  	val |= SUN8I_MIXER_CHAN_VI_LAYER_ATTR_EN;
  	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
  		val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA(state->alpha >> 8);
@@ -204,8 +199,8 @@ index 111111111111..222222222222 100644
 +			val |= SUN8I_MIXER_LAYER_ATTR_PREMUL_INPUT;
  	}
  
- 	regmap_write(layer->regs,
-@@ -531,6 +537,16 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 	sun8i_rdma_write(layer->layer_rdma,
+@@ -569,6 +575,16 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  		}
  	}
  
@@ -222,6 +217,3 @@ index 111111111111..222222222222 100644
  	ret = drm_plane_create_zpos_property(&layer->plane, index,
  					     0, plane_cnt - 1);
  	if (ret) {
--- 
-Armbian
-

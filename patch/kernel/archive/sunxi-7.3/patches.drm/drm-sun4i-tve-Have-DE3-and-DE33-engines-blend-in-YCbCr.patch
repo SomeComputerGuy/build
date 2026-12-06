@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 6 Dec 2026 09:49:57 +0000
+Subject: [PATCH] drm/sun4i: tve: Have DE3 and DE33 engines blend in YCbCr
+
+The TV encoder takes BT.601 YCbCr. DE2 converts after blending in its
+DCSC unit, but DE33 has no DCSC stage, so its mixer fed the encoder RGB.
+DE3 and DE33 channel CSCs already convert each layer into the engine
+output format. Accept YCbCr 4:4:4 as engine output on these mixers and
+have the TV encoder request it, with BT.601 encoding, in its atomic
+check. This replaces the DE33 color correction callbacks of
+drm-sun4i-mixer-support-yuv-output-on-de33, which the shadow register
+rework does not carry.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c |  5 +++++
+ drivers/gpu/drm/sun4i/sun8i_tve.c   | 31 +++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index 78b71d2..5b4dd25 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -610,6 +610,11 @@ static bool sun8i_mixer_format_valid(struct sunxi_engine *engine, u32 format)
+ 	     format == MEDIA_BUS_FMT_YUV10_1X30))
+ 		return true;
+ 
++	/* The channel CSCs convert every layer to YCbCr 4:4:4. */
++	if (mixer->cfg->de_type >= SUN8I_MIXER_DE3 &&
++	    format == MEDIA_BUS_FMT_YUV8_1X24)
++		return true;
++
+ 	return format == MEDIA_BUS_FMT_RGB888_1X24;
+ }
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun8i_tve.c b/drivers/gpu/drm/sun4i/sun8i_tve.c
+index a0ed6b6..f615a6f 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_tve.c
++++ b/drivers/gpu/drm/sun4i/sun8i_tve.c
+@@ -21,6 +21,8 @@
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ 
++#include <uapi/linux/media-bus-format.h>
++
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_encoder.h>
+@@ -478,6 +480,34 @@ static void sun8i_tve_atomic_mode_set(struct drm_encoder *encoder,
+ 			      rate, ret);
+ }
+ 
++static int sun8i_tve_atomic_check(struct drm_encoder *encoder,
++				  struct drm_crtc_state *crtc_state,
++				  struct drm_connector_state *conn_state)
++{
++	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(crtc_state->crtc);
++	struct sun4i_crtc_state *scrtc_state =
++		drm_crtc_state_to_sun4i_crtc_state(crtc_state);
++
++	/*
++	 * The encoder takes BT.601 YCbCr. Engines that can blend in YCbCr
++	 * produce it in their channel CSCs, the others convert after
++	 * blending, in apply_color_correction().
++	 */
++	if (!sunxi_engine_format_valid(scrtc->engine, MEDIA_BUS_FMT_YUV8_1X24))
++		return 0;
++
++	if (scrtc_state->format == MEDIA_BUS_FMT_YUV8_1X24 &&
++	    scrtc_state->encoding == DRM_COLOR_YCBCR_BT601)
++		return 0;
++
++	scrtc_state->format = MEDIA_BUS_FMT_YUV8_1X24;
++	scrtc_state->encoding = DRM_COLOR_YCBCR_BT601;
++	crtc_state->mode_changed = true;
++
++	return drm_atomic_add_affected_planes(crtc_state->state,
++					      crtc_state->crtc);
++}
++
+ static void sun8i_tve_atomic_disable(struct drm_encoder *encoder,
+ 				     struct drm_atomic_commit *state)
+ {
+@@ -523,6 +553,7 @@ static void sun8i_tve_atomic_enable(struct drm_encoder *encoder,
+ }
+ 
+ static const struct drm_encoder_helper_funcs sun8i_tve_helper_funcs = {
++	.atomic_check		= sun8i_tve_atomic_check,
+ 	.atomic_mode_set	= sun8i_tve_atomic_mode_set,
+ 	.atomic_disable		= sun8i_tve_atomic_disable,
+ 	.atomic_enable		= sun8i_tve_atomic_enable,

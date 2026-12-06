@@ -16,15 +16,12 @@ Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun50i_planes.c  | 13 ++++++++-----
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  4 ----
- 2 files changed, 8 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
-index 8efadc851..343f8197a 100644
+index ba161b2..d0f30ac 100644
 --- a/drivers/gpu/drm/sun4i/sun50i_planes.c
 +++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
-@@ -29,11 +29,14 @@ static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
+@@ -30,11 +30,14 @@ static const struct sun50i_planes_quirks sun50i_h616_planes_quirks = {
  	},
  	.cfg = {
  		.de_type	= SUN8I_MIXER_DE33,
@@ -45,11 +42,11 @@ index 8efadc851..343f8197a 100644
  		.scanline_rgb	= {4096, 2048, 2048, 0, 0, 0, 2048, 2048, 2048},
  		.scanline_ed	= {4096},
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index cbb1b9690..783df7945 100644
+index 79d2662..4e401f1 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -439,10 +439,6 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
- 	layer->cfg = cfg;
+@@ -468,10 +468,6 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 	}
  
  	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
 -		/*

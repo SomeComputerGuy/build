@@ -17,22 +17,20 @@ checks of a channel's layers still take the covered ones into account.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c | 77 +++++++++++++++++++++++++----
- 1 file changed, 67 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index cbd3bca..baa31f2 100644
+index dfbb901..feeee54 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-@@ -31,6 +31,7 @@
- #include <drm/drm_probe_helper.h>
- #include <drm/drm_vblank.h>
+@@ -32,6 +32,7 @@
+ 
+ #include <uapi/linux/media-bus-format.h>
  
 +#include "sun4i_crtc.h"
  #include "sun4i_drv.h"
  #include "sun50i_cdc.h"
  #include "sun50i_fmt.h"
-@@ -621,14 +622,61 @@ static void sun50i_mixer_vblank_quirk(struct sunxi_engine *engine,
+@@ -305,14 +306,61 @@ int sun8i_mixer_drm_format_to_hw(u32 format, u32 *hw_format)
  }
  
  /*
@@ -101,7 +99,7 @@ index cbd3bca..baa31f2 100644
  {
  	struct sun8i_layer **layers = layer->chan_layers ?: &layer;
  	unsigned int n = layer->chan_layers ? SUN8I_LAYER_OVERLAYS : 1;
-@@ -644,7 +692,8 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+@@ -328,7 +376,8 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
  		struct drm_plane_state *st;
  
  		st = drm_atomic_get_new_plane_state(state, plane) ?: plane->state;
@@ -111,7 +109,7 @@ index cbd3bca..baa31f2 100644
  			continue;
  
  		for (j = ovl->num; j > 0 &&
-@@ -683,6 +732,13 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
+@@ -367,6 +416,13 @@ int sun8i_layer_get_ovl(struct sun8i_layer *layer,
  	return slot;
  }
  
@@ -125,7 +123,7 @@ index cbd3bca..baa31f2 100644
  /* position of a layer in the overlay window, in source pixels */
  u32 sun8i_ovl_coord(const struct sun8i_ovl *ovl,
  		    const struct drm_plane_state *state)
-@@ -730,7 +786,8 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+@@ -414,7 +470,8 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
  	const char *why;
  	int i;
  
@@ -135,7 +133,7 @@ index cbd3bca..baa31f2 100644
  	if (ovl.num < 2)
  		return 0;
  
-@@ -909,7 +966,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -591,7 +648,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		if (plane_state->crtc != crtc)
  			continue;
  

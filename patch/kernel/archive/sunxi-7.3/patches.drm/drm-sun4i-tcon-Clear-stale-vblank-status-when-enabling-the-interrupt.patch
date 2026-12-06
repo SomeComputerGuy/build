@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 6 Dec 2026 10:12:01 +0000
+Subject: [PATCH] drm/sun4i: tcon: Clear stale vblank status when enabling the
+ interrupt
+
+The TCON sets the vblank status bits at every vblank, also while the
+interrupt is disabled, and only the handler clears them. Enabling the
+interrupt with a bit left from a frame while it was off fires the
+handler at once, in the middle of a frame, where it is taken for a
+vblank: the vblank count, timestamp and page flip events advance a
+frame early. Job 58 found this twice per run, at every vblank interrupt
+re-enable after idle. Clear the bits in the write that enables the
+interrupt.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+index b6c048d..85a93eb 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -287,6 +287,16 @@ void sun4i_tcon_enable_vblank(struct sun4i_tcon *tcon, bool enable)
+         if (!enable && tcon->quirks->vblank_delay)
+ 		hrtimer_cancel(&tcon->flip_timer);
+ 
++	/*
++	 * The status bits are set at every vblank, also while the interrupt
++	 * is off. Clear them in the same write, or a stale one fires the
++	 * handler at once, in the middle of a frame.
++	 */
++	if (enable)
++		mask |= SUN4I_TCON_GINT0_VBLANK_INT(0) |
++			SUN4I_TCON_GINT0_VBLANK_INT(1) |
++			SUN4I_TCON_GINT0_TCON0_TRI_FINISH_INT;
++
+ 	regmap_update_bits(tcon->regs, SUN4I_TCON_GINT0_REG, mask, val);
+ 
+ 	/* TEMP: move the TCON1/TV vblank IRQ line for the RCQ-arm timing probe */
