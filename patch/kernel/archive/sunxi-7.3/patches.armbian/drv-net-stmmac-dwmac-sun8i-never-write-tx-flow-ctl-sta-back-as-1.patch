@@ -16,11 +16,9 @@ Fixes: 22fc89783468 ("net: stmmac: dwmac-sun8i: emit pause frames when the RX FI
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c | 9 ++++++---
- 1 file changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-index 39d2206..c823f77 100644
+index 5d7be0c..1e7a73a 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 @@ -278,6 +278,7 @@ static const struct emac_variant emac_variant_h6 = {
@@ -31,9 +29,9 @@ index 39d2206..c823f77 100644
  
  /* Used in EMAC_INT_STA */
  #define EMAC_TX_INT             BIT(0)
-@@ -935,9 +936,11 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
- 				EMAC_RX_FLOW_CTL_TH_4K);
- 	writel(v, ioaddr + EMAC_RX_CTL1);
+@@ -930,9 +931,11 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+ 		v &= ~EMAC_RX_FLOW_CTL_EN;
+ 	writel(v, ioaddr + EMAC_RX_CTL0);
  
 -	v = readl(ioaddr + EMAC_TX_FLOW_CTL);
 -	v &= ~(EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
@@ -47,5 +45,4 @@ index 39d2206..c823f77 100644
  		v |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
  		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
 -- 
-2.55.0
-
+Armbian
