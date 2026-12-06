@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 14:28:37 +0000
+Subject: [PATCH] media: v4l2-jpeg: reject APP14 segments that are too short
+
+A length below 2, or below 14 in an Adobe segment, makes the skip
+count negative, and jpeg_skip() then moves the stream backwards.
+Return -EINVAL for both.
+
+Fixes: b8035f7988a8 ("media: Add parsing for APP14 data segment in jpeg helpers")
+Fixes: 251c0ea6efd3 ("media: v4l2-jpeg: ignore the unknown APP14 marker")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/media/v4l2-core/v4l2-jpeg.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/media/v4l2-core/v4l2-jpeg.c b/drivers/media/v4l2-core/v4l2-jpeg.c
+index 3951e4b56a32..e64e8674e025 100644
+--- a/drivers/media/v4l2-core/v4l2-jpeg.c
++++ b/drivers/media/v4l2-core/v4l2-jpeg.c
+@@ -577,6 +577,8 @@ static int jpeg_parse_app14_data(struct jpeg_stream *stream,
+ 	lp = jpeg_get_word_be(stream);
+ 	if (lp < 0)
+ 		return lp;
++	if (lp < 2)
++		return -EINVAL;
+ 
+ 	/* Check for "Adobe\0" in Ap1..6 */
+ 	if (stream->curr + 6 > stream->end ||
+@@ -596,6 +598,9 @@ static int jpeg_parse_app14_data(struct jpeg_stream *stream,
+ 
+ 	/* skip the rest of the segment, this ensures at least it is complete */
+ 	skip = lp - 2 - 11 - 1;
++	if (skip < 0)
++		return -EINVAL;
++
+ 	return jpeg_skip(stream, skip);
+ }
+ 

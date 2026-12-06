@@ -9,19 +9,20 @@ so udev never loads it and the client stays unbound.
 
 Add an OF table with the compatibles of the binding and honour its
 read-only property. A client matched through this table has no i2c id,
-so take the size and flags from i2c_get_match_data(). The i2c ids are
-unchanged.
+so take the size and flags from i2c_get_match_data(). A client created
+through new_device with a name of the OF table has no match data;
+refuse it. The i2c ids are unchanged.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/i2c/i2c-slave-eeprom.c | 26 ++++++++++++++++++++++----
- 1 file changed, 22 insertions(+), 4 deletions(-)
+ drivers/i2c/i2c-slave-eeprom.c | 29 +++++++++++++++++++++++++----
+ 1 file changed, 25 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/i2c/i2c-slave-eeprom.c b/drivers/i2c/i2c-slave-eeprom.c
-index 226d722af662..2e5dbb5aed9d 100644
+index 226d722af662..beb7a646591a 100644
 --- a/drivers/i2c/i2c-slave-eeprom.c
 +++ b/drivers/i2c/i2c-slave-eeprom.c
-@@ -142,11 +142,11 @@ static int i2c_slave_init_eeprom_data(struct eeprom_data *eeprom, struct i2c_cli
+@@ -142,11 +142,14 @@ static int i2c_slave_init_eeprom_data(struct eeprom_data *eeprom, struct i2c_cli
  
  static int i2c_slave_eeprom_probe(struct i2c_client *client)
  {
@@ -33,10 +34,13 @@ index 226d722af662..2e5dbb5aed9d 100644
 -	unsigned int flag_addr16 = FIELD_GET(I2C_SLAVE_FLAG_ADDR16, id->driver_data);
 +	unsigned int size = FIELD_GET(I2C_SLAVE_BYTELEN, data) + 1;
 +	unsigned int flag_addr16 = FIELD_GET(I2C_SLAVE_FLAG_ADDR16, data);
++
++	if (!data)
++		return -ENODEV;
  
  	eeprom = devm_kzalloc(&client->dev, sizeof(struct eeprom_data) + size, GFP_KERNEL);
  	if (!eeprom)
-@@ -154,7 +154,8 @@ static int i2c_slave_eeprom_probe(struct i2c_client *client)
+@@ -154,7 +157,8 @@ static int i2c_slave_eeprom_probe(struct i2c_client *client)
  
  	eeprom->num_address_bytes = flag_addr16 ? 2 : 1;
  	eeprom->address_mask = size - 1;
@@ -46,7 +50,7 @@ index 226d722af662..2e5dbb5aed9d 100644
  	spin_lock_init(&eeprom->buffer_lock);
  	i2c_set_clientdata(client, eeprom);
  
-@@ -203,9 +204,26 @@ static const struct i2c_device_id i2c_slave_eeprom_id[] = {
+@@ -203,9 +207,26 @@ static const struct i2c_device_id i2c_slave_eeprom_id[] = {
  };
  MODULE_DEVICE_TABLE(i2c, i2c_slave_eeprom_id);
  
