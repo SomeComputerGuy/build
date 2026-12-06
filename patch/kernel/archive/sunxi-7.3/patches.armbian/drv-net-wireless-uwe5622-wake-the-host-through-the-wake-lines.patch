@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:00:00 +0000
+Subject: wireless: uwe5622: wake the host through the WL/BT wake lines
+
+The Allwinner build tells the firmware to raise BT_WAKE_HOST, but only
+looks for the line in a vendor "allwinner,sunxi-btlpm" node, and when
+that node is missing it returns before WL_WAKE_HOST is enabled. Nothing
+requests the WLAN line at all, so a suspended host is never woken.
+
+Take both lines from the "host-wake" and "bt-host-wake" interrupts of
+the SDIO function's device tree node, arm them as wakeup interrupts
+across a system suspend, enable WL_WAKE_HOST without the vendor node,
+and mark the Bluetooth tty as a wakeup device when its line is there.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ tty-sdio/tty.c                      |  2 +
+ unisocwcn/include/marlin_platform.h |  1 +
+ unisocwcn/platform/wcn_boot.c       |  2 +-
+ unisocwcn/sdio/sdiohal.h            |  9 ++++
+ unisocwcn/sdio/sdiohal_main.c       | 85 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 98 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/uwe5622/tty-sdio/tty.c b/drivers/net/wireless/uwe5622/tty-sdio/tty.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/tty-sdio/tty.c
++++ b/drivers/net/wireless/uwe5622/tty-sdio/tty.c
+@@ -385,6 +385,8 @@ static int mtty_open(struct tty_struct *tty, struct file *filp)
+ 
+ 	mtty->tty = tty;
+ 	tty->driver_data = (void *)mtty;
++	if (tty->dev)
++		device_init_wakeup(tty->dev, marlin_bt_can_wake_host());
+ 
+ 	atomic_set(&mtty->state, MTTY_STATE_OPEN);
+ 	que_task = 0;
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+@@ -96,6 +96,7 @@ enum wcn_chip_model wcn_get_chip_model(void);
+ enum wcn_chip_id_type wcn_get_chip_type(void);
+ unsigned long marlin_get_power_state(void);
+ unsigned char marlin_get_bt_wl_wake_host_en(void);
++bool marlin_bt_can_wake_host(void);
+ int marlin_get_wcn_module_vendor(void);
+ int marlin_get_ant_num(void);
+ void marlin_power_off(enum marlin_sub_sys subsys);
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+@@ -1887,7 +1887,7 @@ static int marlin_parse_dt(struct platform_device *pdev)
+ 	marlin_dev->bt_wl_wake_host_en |= BIT(BT_WAKE_HOST);
+ #ifdef CONFIG_AW_BOARD
+ 	ret = marlin_registsr_bt_wake(&pdev->dev);
+-	if (ret)
++	if (ret && ret != -ENODEV)
+ 		return ret;
+ #endif /* end of CONFIG_AW_BOARD */
+ #endif /* end of CONFIG_BT_WAKE_HOST_EN */
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal.h
+@@ -296,6 +296,12 @@ struct sdiohal_data_bak_t {
+ 	unsigned char data_bk[SDIOHAL_PRINTF_LEN];
+ };
+ 
++enum {
++	SDIOHAL_WAKE_IRQ_WL,
++	SDIOHAL_WAKE_IRQ_BT,
++	SDIOHAL_WAKE_IRQ_NUM
++};
++
+ struct sdiohal_data_t {
+ 	struct task_struct *tx_thread;
+ 	struct task_struct *rx_thread;
+@@ -328,6 +334,9 @@ struct sdiohal_data_t {
+ 	bool dt_rw_fail;
+ 	/* EXTERNAL_IRQ 0, INBAND_IRQ 1, POLLING 2. */
+ 	unsigned char irq_type;
++	/* WL_WAKE_HOST and BT_WAKE_HOST lines, 0 when not described */
++	int wake_irq[SDIOHAL_WAKE_IRQ_NUM];
++	bool wake_irq_armed;
+ 
+ 	/* tx data list for send */
+ 	struct sdiohal_list_t tx_list_head;
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/sdio/sdiohal_main.c
+@@ -29,8 +29,10 @@
+ #else
+ #include <linux/of_gpio.h>
+ #endif
++#include <linux/of_irq.h>
+ #include <linux/of_platform.h>
+ #include <linux/pm_runtime.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/mmc/card.h>
+ #include <linux/mmc/core.h>
+ #include <linux/mmc/host.h>
+@@ -1541,6 +1543,79 @@ static void sdiohal_irq_handler_data(struct sdio_func *func)
+ 	sdiohal_rx_up();
+ }
+ 
++static const char * const sdiohal_wake_irq_names[SDIOHAL_WAKE_IRQ_NUM] = {
++	[SDIOHAL_WAKE_IRQ_WL] = "host-wake",
++	[SDIOHAL_WAKE_IRQ_BT] = "bt-host-wake",
++};
++
++static irqreturn_t sdiohal_wake_irq_handler(int irq, void *dev)
++{
++	pm_wakeup_event(dev, 0);
++
++	return IRQ_HANDLED;
++}
++
++/*
++ * The chip only raises WL_WAKE_HOST / BT_WAKE_HOST after AP_SUSPEND, so the
++ * interrupts stay disabled outside of a system suspend.
++ */
++static void sdiohal_wake_irq_init(struct sdio_func *func)
++{
++	struct sdiohal_data_t *p_data = sdiohal_get_data();
++	struct device *dev = &func->dev;
++	bool found = false;
++	int i, irq, ret;
++
++	for (i = 0; i < SDIOHAL_WAKE_IRQ_NUM; i++) {
++		p_data->wake_irq[i] = 0;
++		irq = of_irq_get_byname(dev->of_node,
++					sdiohal_wake_irq_names[i]);
++		if (irq <= 0)
++			continue;
++
++		irq_set_status_flags(irq, IRQ_NOAUTOEN);
++		ret = devm_request_irq(dev, irq, sdiohal_wake_irq_handler, 0,
++				       sdiohal_wake_irq_names[i], dev);
++		if (ret) {
++			sdiohal_err("request %s irq %d err %d\n",
++				    sdiohal_wake_irq_names[i], irq, ret);
++			continue;
++		}
++		p_data->wake_irq[i] = irq;
++		found = true;
++	}
++	p_data->wake_irq_armed = false;
++	if (found)
++		device_init_wakeup(dev, true);
++}
++
++static void sdiohal_wake_irq_arm(struct sdiohal_data_t *p_data, bool arm)
++{
++	int i;
++
++	if (p_data->wake_irq_armed == arm)
++		return;
++
++	for (i = 0; i < SDIOHAL_WAKE_IRQ_NUM; i++) {
++		if (p_data->wake_irq[i] <= 0)
++			continue;
++		if (arm) {
++			enable_irq(p_data->wake_irq[i]);
++			enable_irq_wake(p_data->wake_irq[i]);
++		} else {
++			disable_irq_wake(p_data->wake_irq[i]);
++			disable_irq(p_data->wake_irq[i]);
++		}
++	}
++	p_data->wake_irq_armed = arm;
++}
++
++bool marlin_bt_can_wake_host(void)
++{
++	return sdiohal_get_data()->wake_irq[SDIOHAL_WAKE_IRQ_BT] > 0;
++}
++EXPORT_SYMBOL_GPL(marlin_bt_can_wake_host);
++
+ static int sdiohal_suspend(struct device *dev)
+ {
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+@@ -1579,6 +1654,9 @@ static int sdiohal_suspend(struct device *dev)
+ 	sdio_record_power_notify(false);
+ #endif
+ 
++	if (device_may_wakeup(dev))
++		sdiohal_wake_irq_arm(p_data, true);
++
+ 	if (marlin_get_bt_wl_wake_host_en()) {
+ 		/* Inform CP side that AP will enter into suspend status. */
+ 		sprdwcn_bus_aon_writeb(REG_AP_INT_CP0, (1 << AP_SUSPEND));
+@@ -1624,6 +1702,8 @@ static int sdiohal_resume(struct device *dev)
+ 
+ 	sdiohal_info("[%s]enter\n", __func__);
+ 
++	sdiohal_wake_irq_arm(p_data, false);
++
+ #if (defined(CONFIG_WCN_RESUME_KEEPPWR_RESETSDIO) ||\
+ 	defined(CONFIG_WCN_RESUME_POWER_DOWN))
+ 	/*
+@@ -2031,6 +2111,7 @@ static int sdiohal_probe(struct sdio_func *func,
+ 	if (scan_card_notify != NULL)
+ 		scan_card_notify();
+ 
++	sdiohal_wake_irq_init(func);
+ 	device_disable_async_suspend(&func->dev);
+ 	sdiohal_debug("rescan callback:%p\n", scan_card_notify);
+ 	sdiohal_info("probe ok\n");
+@@ -2048,6 +2129,10 @@ static void sdiohal_remove(struct sdio_func *func)
+ 	sdiohal_set_card_present(0);
+ #endif
+ 
++	sdiohal_wake_irq_arm(p_data, false);
++	memset(p_data->wake_irq, 0, sizeof(p_data->wake_irq));
++	device_init_wakeup(&func->dev, false);
++
+ 	if (WCN_CARD_EXIST(&p_data->xmit_cnt))
+ 		atomic_add(SDIOHAL_REMOVE_CARD_VAL, &p_data->xmit_cnt);
+ 
+-- 
+Armbian
+
