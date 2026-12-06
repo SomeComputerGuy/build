@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 12:55:00 +0000
+Subject: [PATCH] media: v4l2-ctrls: allocate request control refs with
+ kvzalloc()
+
+A control ref of a request handler carries the control's value behind
+it, and v4l2_ctrl_request_bind() makes one for every control of the
+device for each request. With a compound control above 8 KiB that is an
+order-2 kzalloc() per request: on a system short of free memory the
+caller is put into direct reclaim and compaction until such a block is
+free, here for 50-110 ms per frame in a decoder's request setup.
+
+Use kvzalloc(), as v4l2_ctrl_new() does for the control itself: it does
+not retry the high-order allocation and falls back to vmalloc().
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/media/v4l2-core/v4l2-ctrls-core.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/v4l2-core/v4l2-ctrls-core.c b/drivers/media/v4l2-core/v4l2-ctrls-core.c
+--- a/drivers/media/v4l2-core/v4l2-ctrls-core.c
++++ b/drivers/media/v4l2-core/v4l2-ctrls-core.c
+@@ -2684,7 +2684,7 @@ int v4l2_ctrl_handler_free(struct v4l2_c
+ 		list_del(&ref->node);
+ 		if (ref->p_req_array_alloc_elems)
+ 			kvfree(ref->p_req.p);
+-		kfree(ref);
++		kvfree(ref);
+ 	}
+ 	/* Free all controls owned by the handler */
+ 	list_for_each_entry_safe(ctrl, next_ctrl, &hdl->ctrls, node) {
+@@ -2810,7 +2810,7 @@ int handler_new_ref(struct v4l2_ctrl_han
+ 
+ 	if (allocate_req && !ctrl->is_array)
+ 		size_extra_req = ctrl->elems * ctrl->elem_size;
+-	new_ref = kzalloc(sizeof(*new_ref) + size_extra_req, GFP_KERNEL);
++	new_ref = kvzalloc(sizeof(*new_ref) + size_extra_req, GFP_KERNEL);
+ 	if (!new_ref)
+ 		return handler_set_err(hdl, -ENOMEM);
+ 	new_ref->ctrl = ctrl;
+@@ -2837,7 +2837,7 @@ int handler_new_ref(struct v4l2_ctrl_han
+ 			continue;
+ 		/* Don't add duplicates */
+ 		if (ref->ctrl->id == id) {
+-			kfree(new_ref);
++			kvfree(new_ref);
+ 			goto unlock;
+ 		}
+ 		list_add(&new_ref->node, ref->node.prev);
