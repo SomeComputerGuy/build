@@ -33,6 +33,8 @@ set_io_scheduler() {
 				;;
 			0) # flash based
 				[[ $KERNELID -lt 420 ]] && sched=noop || sched=none
+				# SD/eMMC: one request at a time; with "none" a read waits behind all queued writeback
+				[[ $i =~ ^mmcblk[0-9]+$ ]] && grep -qw bfq /sys/block/$i/queue/scheduler && sched=bfq
 				;;
 			*)
 				continue
