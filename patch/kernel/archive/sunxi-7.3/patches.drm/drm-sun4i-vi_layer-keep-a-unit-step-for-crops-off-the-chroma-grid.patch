@@ -1,0 +1,51 @@
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+index 2ab4659..10116bf 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -77,6 +77,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(scrtc->engine);
+ 	const struct drm_format_info *format = state->fb->format;
+ 	u32 src_w, src_h, dst_w, dst_h;
++	u32 crop_w, crop_h;
+ 	u32 outsize, insize;
+ 	u32 hphase, vphase;
+ 	u32 hn = 0, hm = 0;
+@@ -86,8 +87,10 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 	DRM_DEBUG_DRIVER("Updating VI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+ 
+-	src_w = drm_rect_width(&state->src) >> 16;
+-	src_h = drm_rect_height(&state->src) >> 16;
++	crop_w = drm_rect_width(&state->src);
++	crop_h = drm_rect_height(&state->src);
++	src_w = crop_w >> 16;
++	src_h = crop_h >> 16;
+ 	dst_w = drm_rect_width(&state->dst);
+ 	dst_h = drm_rect_height(&state->dst);
+ 
+@@ -154,6 +157,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 			vm = src_h;
+ 			vn = (u32)ability * dst_h / 100;
+ 			src_h = vn;
++			crop_h = vn << 16;
+ 		}
+ 
+ 		if (subsampled)
+@@ -166,10 +170,15 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 			hm = src_w;
+ 			hn = scanline;
+ 			src_w = hn;
++			crop_w = hn << 16;
+ 		}
+ 
+-		hscale = (src_w << 16) / dst_w;
+-		vscale = (src_h << 16) / dst_h;
++		/*
++		 * The step follows the crop, not the fetch size aligned to
++		 * the chroma grid above, or a 1:1 plane gets resampled.
++		 */
++		hscale = crop_w / dst_w;
++		vscale = crop_h / dst_h;
+ 
+ 		sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 				      hscale, vscale, hphase, vphase, format,

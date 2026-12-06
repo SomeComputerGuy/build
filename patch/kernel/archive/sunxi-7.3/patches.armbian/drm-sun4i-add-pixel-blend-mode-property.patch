@@ -21,10 +21,16 @@ Without the property KMS assumes "Pre-multiplied", but the driver left
 BLD_PREMUL_CTL at 0, i.e. it blended ARGB framebuffers (cursors,
 compositor overlays) as "Coverage". Map the modes as follows:
 
- - Pre-multiplied: pixel/combined alpha mode, pipe flagged pre-multiplied
+ - Pre-multiplied: pixel/combined alpha mode, layer (LAY_PREMUL_CTL) and
+                   pipe flagged pre-multiplied, so the layer scales its
+                   colour by the plane alpha
  - Coverage:       pixel/combined alpha mode, pipe not pre-multiplied
  - None:           global alpha mode (pixel alpha ignored), pipe not
                    pre-multiplied
+
+Formats without pixel alpha keep the layer and pipe not pre-multiplied
+in every mode, so the blender still applies the plane alpha to their
+colour.
 
 The pre-multiply bits depend on the pipe (normalized zpos) a plane is
 routed to, so they are computed together with the routing in the mixer
@@ -34,22 +40,12 @@ and use the FCC global alpha, which relies on the blender multiplying
 colour with alpha; they do not get the property and keep their pipe
 non-pre-multiplied.
 
-Known limitation: with "Pre-multiplied" and a plane alpha below opaque
-the blender scales only the alpha, not the colour, by the plane alpha
-(the hardware has no stage to do that for already pre-multiplied data).
-Opaque plane alpha, the common case, is exact.
-
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_mixer.c    | 17 ++++++++++++++++-
- drivers/gpu/drm/sun4i/sun8i_mixer.h    | 16 +++++++++++++++-
- drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 16 +++++++++++++---
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 19 ++++++++++++++++---
- 4 files changed, 60 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
-index 111111111111..222222222222 100644
+index 9b8e4bf..9389f0b 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 @@ -20,6 +20,7 @@
@@ -60,8 +56,8 @@ index 111111111111..222222222222 100644
  #include <drm/drm_crtc.h>
  #include <drm/drm_framebuffer.h>
  #include <drm/drm_gem_dma_helper.h>
-@@ -275,7 +276,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
- 	u32 bld_base = sun8i_blender_base(mixer);
+@@ -293,7 +294,7 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
  	struct drm_plane_state *plane_state;
  	struct drm_plane *plane;
 -	u32 route = 0, pipe_en = 0;
@@ -69,7 +65,7 @@ index 111111111111..222222222222 100644
  
  	if (mixer->hw_preconfigured && engine->id == 0) {
  		struct sun4i_tcon* tcon;
-@@ -358,6 +359,18 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+@@ -354,6 +355,19 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  		route |= layer->index << SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(zpos);
  		pipe_en |= SUN8I_MIXER_BLEND_PIPE_CTL_EN(zpos);
  
@@ -77,28 +73,29 @@ index 111111111111..222222222222 100644
 +		 * Tell the blender whether the pipe already carries
 +		 * pre-multiplied colour. For "Coverage" and "None" the blender
 +		 * multiplies colour with (pixel and/or plane) alpha itself.
-+		 * Planes without a blend mode property (DE2 VI layers, no pixel
-+		 * alpha) keep the non-pre-multiplied path, which their global
-+		 * alpha relies on.
++		 * Planes without a blend mode property (DE2 VI layers) or
++		 * without pixel alpha keep the non-pre-multiplied path, which
++		 * their global alpha relies on.
 +		 */
 +		if (plane->blend_mode_property &&
++		    plane_state->fb->format->has_alpha &&
 +		    plane_state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
 +			premul |= SUN8I_MIXER_BLEND_PREMULTIPLY_EN(zpos);
 +
- 		regmap_write(engine->regs,
- 			     SUN8I_MIXER_BLEND_ATTR_COORD(bld_base, zpos),
- 			     SUN8I_MIXER_COORD(x, y));
-@@ -367,6 +380,8 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
- 	}
+ 		sun8i_rdma_write(mixer->blender_rdma,
+ 				 SUN8I_MIXER_BLEND_ATTR_COORD(zpos),
+ 				 SUN8I_MIXER_COORD(x, y));
+@@ -364,6 +378,8 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
  
- 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_ROUTE(bld_base), route);
-+	regmap_write(engine->regs, SUN8I_MIXER_BLEND_PREMULTIPLY(bld_base),
-+		     premul);
- 	regmap_write(engine->regs, SUN8I_MIXER_BLEND_PIPE_CTL(bld_base),
- 		     pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
- 
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_ROUTE, route);
++	sun8i_rdma_write(mixer->blender_rdma,
++			 SUN8I_MIXER_BLEND_PREMULTIPLY, premul);
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_PIPE_CTL,
+ 			 pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
-index 111111111111..222222222222 100644
+index 34cee31..f7ee36a 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
 @@ -9,6 +9,7 @@
@@ -109,12 +106,15 @@ index 111111111111..222222222222 100644
  #include <drm/drm_plane.h>
  
  #include "sunxi_engine.h"
-@@ -87,9 +88,17 @@
+@@ -65,9 +66,20 @@
  #define SUN8I_MIXER_BLEND_PIPE_CTL_EN(pipe)	BIT(8 + pipe)
  #define SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(pipe)	BIT(pipe)
  
 +/* pipe input colour is already pre-multiplied with its alpha */
 +#define SUN8I_MIXER_BLEND_PREMULTIPLY_EN(pipe)	BIT(pipe)
++
++/* UI and VI layer attribute: layer colour is pre-multiplied */
++#define SUN8I_MIXER_LAYER_ATTR_PREMUL_INPUT	(2 << 16)
 +
  /* colors are always in AARRGGBB format */
  #define SUN8I_MIXER_BLEND_COLOR_BLACK		0xff000000
@@ -128,7 +128,7 @@ index 111111111111..222222222222 100644
  #define SUN8I_MIXER_BLEND_MODE_DEF		0x03010301
  
  #define SUN8I_MIXER_BLEND_ROUTE_PIPE_MSK(n)	(0xf << ((n) << 2))
-@@ -278,6 +287,11 @@ plane_to_sun8i_layer(struct drm_plane *plane)
+@@ -267,6 +279,11 @@ plane_to_sun8i_layer(struct drm_plane *plane)
  	return container_of(plane, struct sun8i_layer, plane);
  }
  
@@ -141,10 +141,10 @@ index 111111111111..222222222222 100644
  engine_to_sun8i_mixer(struct sunxi_engine *engine)
  {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-index 111111111111..222222222222 100644
+index 17ee5d7..575a57b 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-@@ -46,9 +46,12 @@ static void sun8i_ui_layer_update_attributes(struct sun8i_layer *layer,
+@@ -44,9 +44,15 @@ static void sun8i_ui_layer_update_attributes(struct sun8i_layer *layer,
  	sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
  
  	val = SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA(state->alpha >> 8);
@@ -157,10 +157,13 @@ index 111111111111..222222222222 100644
 +		val |= SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_PIXEL;
 +	else
 +		val |= SUN8I_MIXER_CHAN_UI_LAYER_ATTR_ALPHA_MODE_COMBINED;
++	if (fmt->has_alpha &&
++	    state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
++		val |= SUN8I_MIXER_LAYER_ATTR_PREMUL_INPUT;
  	val |= hw_fmt << SUN8I_MIXER_CHAN_UI_LAYER_ATTR_FBFMT_OFFSET;
  	val |= SUN8I_MIXER_CHAN_UI_LAYER_ATTR_EN;
  
-@@ -283,6 +286,13 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+@@ -306,6 +312,13 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
  		return ERR_PTR(ret);
  	}
  
@@ -175,10 +178,10 @@ index 111111111111..222222222222 100644
  					     0, plane_cnt - 1);
  	if (ret) {
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index 111111111111..222222222222 100644
+index ac3ad02..39f48b4 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-@@ -45,9 +45,12 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
+@@ -46,9 +46,15 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
  	val |= SUN8I_MIXER_CHAN_VI_LAYER_ATTR_EN;
  	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
  		val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA(state->alpha >> 8);
@@ -191,10 +194,13 @@ index 111111111111..222222222222 100644
 +			val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA_MODE_PIXEL;
 +		else
 +			val |= SUN50I_MIXER_CHAN_VI_LAYER_ATTR_ALPHA_MODE_COMBINED;
++		if (fmt->has_alpha &&
++		    state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
++			val |= SUN8I_MIXER_LAYER_ATTR_PREMUL_INPUT;
  	}
  
- 	regmap_write(layer->regs,
-@@ -472,6 +475,16 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 	sun8i_rdma_write(layer->layer_rdma,
+@@ -569,6 +575,16 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  		}
  	}
  
@@ -211,6 +217,3 @@ index 111111111111..222222222222 100644
  	ret = drm_plane_create_zpos_property(&layer->plane, index,
  					     0, plane_cnt - 1);
  	if (ret) {
--- 
-Armbian
-

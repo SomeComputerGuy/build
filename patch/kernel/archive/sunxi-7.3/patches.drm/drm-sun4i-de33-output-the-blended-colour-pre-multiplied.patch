@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 09:40:00 +0000
+Subject: [PATCH] drm/sun4i: de33: Output the blended colour pre-multiplied
+
+The blender outputs non-pre-multiplied colour by default (BLD_OUT_COLOR
+PREMUL_EN = 0). Nothing lies below the bottom pipe, so translucent
+layers there came out at their full level: with XRGB8888 layers of one
+channel on the bottom pipe, the layer at plane alpha 0x40 showed 0xff
+for a 0xff component where 0x40 is expected.
+
+Output pre-multiplied colour. Over the black background that is the
+picture; where the result is opaque nothing changes.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index feeee54..b56d587 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -867,6 +867,9 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 	else
+ 		val = 0;
+ 
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
++		val |= SUN8I_MIXER_BLEND_OUTCTL_PREMULTI;
++
+ 	sun8i_rdma_write(mixer->blender_rdma,
+ 			 SUN8I_MIXER_BLEND_OUTCTL, val);
+ 
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.h b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+index 8a71118..32f69b9 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -111,6 +111,7 @@ struct sun50i_cdc;
+ #define SUN8I_MIXER_BLEND_ROUTE_PIPE_MSK(n)	(0xf << ((n) << 2))
+ #define SUN8I_MIXER_BLEND_ROUTE_PIPE_SHIFT(n)	((n) << 2)
+ 
++#define SUN8I_MIXER_BLEND_OUTCTL_PREMULTI	BIT(0)
+ #define SUN8I_MIXER_BLEND_OUTCTL_INTERLACED	BIT(1)
+ 
+ #define SUN50I_MIXER_BLEND_CSC_CTL_EN(ch)	BIT(ch)

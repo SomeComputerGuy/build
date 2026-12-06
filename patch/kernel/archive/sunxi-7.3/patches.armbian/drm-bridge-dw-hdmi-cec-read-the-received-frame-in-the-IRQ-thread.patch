@@ -1,0 +1,85 @@
+From 5445446ea29b5ca1e462db688465660c3e64fee9 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 6 Dec 2026 05:25:37 +0000
+Subject: [PATCH] drm/bridge: dw-hdmi-cec: read the received frame in the IRQ
+ thread
+
+The hard IRQ handler copies a received frame into a buffer shared with
+the IRQ thread and releases the receive buffer lock at once. The IRQ is
+not oneshot, so the next frame can end and overwrite that buffer before
+or while the thread passes the previous one to the CEC core.
+
+Read the frame and release the lock in the thread instead, after the
+frame has been copied out, as the vendor driver for the H616 does.
+
+Fixes: a616e63c56ef ("drm/bridge: dw-hdmi: add cec driver")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c | 38 +++++++++----------
+ 1 file changed, 17 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
+index 811df26f907a..b36a67beb989 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
+@@ -56,7 +56,6 @@ struct dw_hdmi_cec {
+ 	const struct dw_hdmi_cec_ops *ops;
+ 	u32 addresses;
+ 	struct cec_adapter *adap;
+-	struct cec_msg rx_msg;
+ 	unsigned int tx_status;
+ 	bool tx_done;
+ 	bool rx_done;
+@@ -152,25 +151,7 @@ static irqreturn_t dw_hdmi_cec_hardirq(int irq, void *data)
+ 	}
+ 
+ 	if (stat & CEC_STAT_EOM) {
+-		unsigned int len, i;
+-
+-		len = dw_hdmi_read(cec, HDMI_CEC_RX_CNT);
+-		if (len > sizeof(cec->rx_msg.msg))
+-			len = sizeof(cec->rx_msg.msg);
+-
+-		for (i = 0; i < len; i++)
+-			cec->rx_msg.msg[i] =
+-				dw_hdmi_read(cec, HDMI_CEC_RX_DATA0 + i);
+-
+-		dw_hdmi_write(cec, 0, HDMI_CEC_LOCK);
+-
+-		if (!len)
+-			return ret;
+-
+-		cec->rx_msg.len = len;
+-		smp_wmb();
+ 		cec->rx_done = true;
+-
+ 		ret = IRQ_WAKE_THREAD;
+ 	}
+ 
+@@ -187,9 +168,24 @@ static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
+ 		cec_transmit_attempt_done(adap, cec->tx_status);
+ 	}
+ 	if (cec->rx_done) {
++		struct cec_msg msg = {};
++		unsigned int len, i;
++
+ 		cec->rx_done = false;
+-		smp_rmb();
+-		cec_received_msg(adap, &cec->rx_msg);
++
++		len = dw_hdmi_read(cec, HDMI_CEC_RX_CNT);
++		if (len > sizeof(msg.msg))
++			len = sizeof(msg.msg);
++
++		for (i = 0; i < len; i++)
++			msg.msg[i] = dw_hdmi_read(cec, HDMI_CEC_RX_DATA0 + i);
++
++		dw_hdmi_write(cec, 0, HDMI_CEC_LOCK);
++
++		if (len) {
++			msg.len = len;
++			cec_received_msg(adap, &msg);
++		}
+ 	}
+ 	return IRQ_HANDLED;
+ }

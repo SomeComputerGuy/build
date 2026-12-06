@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5a65834b4f4a7142eff99ca9ac43500d5d256759 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Mon, 20 Jul 2026 12:56:38 +0200
-Subject: [PATCH 05/16] drm/bridge: dw-hdmi: Use distinct video mapping code
+Subject: [PATCH 270/273] drm/bridge: dw-hdmi: Use distinct video mapping code
  for YUV 4:4:4
 
 hdmi_video_sample() maps packed YUV 4:4:4 (MEDIA_BUS_FMT_YUVn_1X..)
@@ -21,20 +21,17 @@ instead of changing the default for every platform, and set it for
 sun8i.
 
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
-[aiyengar: dropped the sun8i_dw_hdmi.c hunk, the platform data is set
- where the sun4i HDMI driver gets its bridge front-end]
-Assisted-by: LLM
-Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 17 +++++++++++++----
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c     |  6 ++++++
  include/drm/bridge/dw_hdmi.h              | 10 ++++++++++
- 2 files changed, 23 insertions(+), 4 deletions(-)
+ 3 files changed, 29 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
-index af1cb2adc..3836738c6 100644
+index 7459c174d298..17c57998d459 100644
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
-@@ -1034,19 +1034,15 @@ static void hdmi_video_sample(struct dw_hdmi *hdmi)
+@@ -1031,19 +1031,15 @@ static void hdmi_video_sample(struct dw_hdmi *hdmi)
  		color_format = 0x07;
  		break;
  
@@ -54,7 +51,7 @@ index af1cb2adc..3836738c6 100644
  	case MEDIA_BUS_FMT_UYYVYY16_0_5X48:
  		color_format = 0x0F;
  		break;
-@@ -1061,6 +1057,19 @@ static void hdmi_video_sample(struct dw_hdmi *hdmi)
+@@ -1058,6 +1054,19 @@ static void hdmi_video_sample(struct dw_hdmi *hdmi)
  		color_format = 0x12;
  		break;
  
@@ -74,8 +71,25 @@ index af1cb2adc..3836738c6 100644
  	default:
  		return;
  	}
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index 4a3c1c4206ba..bea668047822 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -368,6 +368,12 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
+ 	plat_data->use_drm_infoframe = hdmi->quirks->use_drm_infoframe;
+ 	plat_data->ycbcr_420_allowed = hdmi->quirks->ycbcr_420_allowed;
+ 	plat_data->output_port = 1;
++	/*
++	 * The controller shares the same distinct video mapping code for
++	 * packed YUV 4:4:4 across all sun8i variants, even where YUV
++	 * output is never negotiated in practice.
++	 */
++	plat_data->ycbcr444_alt_vmap = true;
+ 	sun8i_hdmi_phy_set_ops(phy, plat_data);
+ 
+ 	platform_set_drvdata(pdev, hdmi);
 diff --git a/include/drm/bridge/dw_hdmi.h b/include/drm/bridge/dw_hdmi.h
-index 8500dd4f9..d029a32c0 100644
+index 8500dd4f99d8..d029a32c03a5 100644
 --- a/include/drm/bridge/dw_hdmi.h
 +++ b/include/drm/bridge/dw_hdmi.h
 @@ -138,6 +138,16 @@ struct dw_hdmi_plat_data {
@@ -95,3 +109,6 @@ index 8500dd4f9..d029a32c0 100644
  	/*
  	 * Private data passed to all the .mode_valid() and .configure_phy()
  	 * callback functions.
+-- 
+-- 
+2.43.0

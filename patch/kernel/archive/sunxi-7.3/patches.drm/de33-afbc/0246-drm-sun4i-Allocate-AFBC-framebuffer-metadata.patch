@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 3e3d98ef74a3e508ead84d0be05d73e6d41e95d8 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Sat, 18 Jul 2026 13:49:03 +0200
-Subject: [PATCH] drm/sun4i: Allocate AFBC framebuffer metadata
+Subject: [PATCH 246/273] drm/sun4i: Allocate AFBC framebuffer metadata
 
 AFBC framebuffers need aligned block geometry and sparse-body size
 metadata that the generic framebuffer object does not retain. Allocate
@@ -11,17 +11,12 @@ AFBC helper.
 Linear framebuffers continue to use the generic GEM framebuffer path.
 
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
-[aiyengar: LibreELEC 0246, rebased onto the stock
- drm_atomic_helper_commit_tail_rpm commit tail used here (LibreELEC adds
- its own sun4i_de_atomic_commit_tail in a patch not carried)]
-Assisted-by: LLM
-Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/sun4i/sun4i_framebuffer.c | 40 ++++++++++++++++++++++-
  1 file changed, 39 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_framebuffer.c b/drivers/gpu/drm/sun4i/sun4i_framebuffer.c
-index fc822bc2c..506495aa8 100644
+index b799f6912fda..b3d76ef9a1ab 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_framebuffer.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_framebuffer.c
 @@ -9,15 +9,53 @@
@@ -78,4 +73,7 @@ index fc822bc2c..506495aa8 100644
 +	.fb_create		= sun4i_fb_create,
  };
  
- static const struct drm_mode_config_helper_funcs sun4i_de_mode_config_helpers = {
+ static void sun4i_de_atomic_commit_tail(struct drm_atomic_commit *state)
+-- 
+2.43.0
+

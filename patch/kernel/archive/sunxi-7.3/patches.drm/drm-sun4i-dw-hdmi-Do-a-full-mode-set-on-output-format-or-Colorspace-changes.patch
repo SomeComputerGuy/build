@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 6 Dec 2026 09:47:46 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: Do a full mode set on output format or
+ Colorspace changes
+
+Changing only "max bpc" (10-bit RGB to 8-bit RGB at the same mode) sets
+connectors_changed, not mode_changed, so mode_set_nofb() is skipped and
+the formatter and TCON keep the old format while dw-hdmi takes the new
+one (job 135: rgb8 left the formatter at 10-bit; job 139 PASS with this).
+A Colorspace change alone also needs a mode set, as the AVI infoframe is
+only written then. Set mode_changed in both cases.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index 7f78c16..65b44ad 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -87,7 +87,9 @@ static int sun8i_hdmi_enc_atomic_check(struct drm_bridge *bridge,
+ 		drm_atomic_get_old_connector_state(conn_state->state,
+ 						   conn_state->connector);
+ 
+-	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state))
++	/* The AVI and DRM infoframes are only written on a mode set. */
++	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state) ||
++	    old_conn_state->colorspace != conn_state->colorspace)
+ 		crtc_state->mode_changed = true;
+ 
+ 	switch (conn_state->colorspace) {
+@@ -139,9 +141,16 @@ static int sun8i_hdmi_enc_atomic_check(struct drm_bridge *bridge,
+ 	old_scrtc_state = drm_crtc_state_to_sun4i_crtc_state(
+ 		drm_atomic_get_old_crtc_state(crtc_state->state, crtc_state->crtc));
+ 	if (scrtc_state->format != old_scrtc_state->format ||
+-	    scrtc_state->encoding != old_scrtc_state->encoding)
++	    scrtc_state->encoding != old_scrtc_state->encoding) {
++		/*
++		 * A max bpc change alone only sets connectors_changed, which
++		 * skips mode_set_nofb(), where the engine and TCON take the
++		 * new format.
++		 */
++		crtc_state->mode_changed = true;
+ 		return drm_atomic_add_affected_planes(crtc_state->state,
+ 						      crtc_state->crtc);
++	}
+ 
+ 	return 0;
+ }

@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 21:49:18 +0000
+Subject: [PATCH] drm/sun4i: vi-scaler: Apply the plane alpha to YUV input
+
+On DE33 the scaler sets the alpha of YUV input and was fixed at 0xff,
+so an NV12 plane at alpha 0x80 showed opaque. Program the plane alpha
+there, require one plane alpha for the YUV layers of an overlay, and
+leave YUV colour to the blender's multiply.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index b56d587..e3873ac 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -443,12 +443,16 @@ u32 sun8i_ovl_coord(const struct sun8i_ovl *ovl,
+  * Layer pre-multiply control. Pre-multiplied pixel alpha is marked, so the
+  * layer scales its colour by the plane alpha; other single layers pass as is.
+  * Several layers of a channel are each brought to pre-multiplied form.
++ * YUV has no alpha in the overlay: the scaler adds the plane alpha later.
+  */
+ u32 sun8i_ovl_premul_ctl(const struct sun8i_ovl *ovl,
+ 			 const struct drm_plane_state *state)
+ {
+ 	bool premul = state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI;
+ 
++	if (state->fb->format->is_yuv)
++		return SUN8I_MIXER_LAYER_PREMUL_NONE;
++
+ 	if (premul && (ovl->num > 1 || state->fb->format->has_alpha))
+ 		return SUN8I_MIXER_LAYER_PREMUL_INPUT;
+ 
+@@ -518,11 +522,12 @@ int sun8i_ovl_check(struct sun8i_layer *layer, struct drm_atomic_commit *state,
+ 		if (!f->is_yuv && !f0->is_yuv)
+ 			continue;
+ 
+-		/* the VI overlay has one video format and one CSC */
+-		why = "YUV format or colour encoding";
++		/* the VI overlay has one video format, CSC and scaler alpha */
++		why = "YUV format, colour encoding or plane alpha";
+ 		if (f->format != f0->format ||
+ 		    st->color_encoding != first->color_encoding ||
+-		    st->color_range != first->color_range)
++		    st->color_range != first->color_range ||
++		    st->alpha != first->alpha)
+ 			goto reject;
+ 
+ 		ox = (u64)dx * sw / dw;
+@@ -680,12 +685,14 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 		 * Planes without a blend mode property (DE2 VI layers) or
+ 		 * without pixel alpha keep the non-pre-multiplied path, which
+ 		 * their global alpha relies on. Several layers of one channel
+-		 * leave it pre-multiplied (sun8i_ovl_premul_ctl()).
++		 * leave it pre-multiplied (sun8i_ovl_premul_ctl()), unless they
++		 * are YUV: their colour reaches the blender as is.
+ 		 */
+-		ch->premul = ch->visible > 1 ||
+-			     (plane->blend_mode_property &&
+-			      plane_state->fb->format->has_alpha &&
+-			      plane_state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI);
++		ch->premul = !plane_state->fb->format->is_yuv &&
++			     (ch->visible > 1 ||
++			      (plane->blend_mode_property &&
++			       plane_state->fb->format->has_alpha &&
++			       plane_state->pixel_blend_mode == DRM_MODE_BLEND_PREMULTI));
+ 	}
+ 
+ 	/*
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+index ac12ebd..50a8d9d 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -128,7 +128,8 @@ static void sun8i_ui_layer_update_coord(struct sun8i_layer *layer,
+ 		if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
+ 			sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase,
+-					      state->fb->format, false);
++					      state->fb->format, false,
++					      state->alpha >> 8);
+ 			sun8i_vi_scaler_enable(layer, true);
+ 		} else {
+ 			sun8i_ui_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+index b4e386a..2fbab2a 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -211,7 +211,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 
+ 		sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 				      hscale, vscale, hphase, vphase, format,
+-				      afbc);
++				      afbc, state->alpha >> 8);
+ 		sun8i_vi_scaler_enable(layer, true);
+ 	} else {
+ 		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+index 5bf8b81..9f8a649 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -980,7 +980,8 @@ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable)
+ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+-			   const struct drm_format_info *format, bool afbc)
++			   const struct drm_format_info *format, bool afbc,
++			   u8 alpha)
+ {
+ 	unsigned int type = layer->cfg->scaler_type[layer->channel];
+ 	u32 chphase, cvphase;
+@@ -1026,7 +1027,8 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 		sun8i_rdma_write(layer->scaler_rdma,
+ 				 SUN50I_SCALER_VSU_SCALE_MODE, val);
+ 		sun8i_rdma_write(layer->scaler_rdma,
+-				 SUN50I_SCALER_VSU_GLB_ALPHA, 0xff);
++				 SUN50I_SCALER_VSU_GLB_ALPHA,
++				 format->is_yuv ? alpha : 0xff);
+ 	}
+ 
+ 	if (type == SUN8I_SCALER_VI_ED) {
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+index c3c81bb..57209ff 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -79,6 +79,7 @@ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
+ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+-			   const struct drm_format_info *format, bool afbc);
++			   const struct drm_format_info *format, bool afbc,
++			   u8 alpha);
+ 
+ #endif

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 51cc9e25cc8e0e39c2d9971b61fbb979696777d5 Mon Sep 17 00:00:00 2001
 From: Jernej Skrabec <jernej.skrabec@gmail.com>
 Date: Sat, 18 Jul 2026 13:57:51 +0200
-Subject: [PATCH] drm/sun4i: Add AFBC support to VI planes
+Subject: [PATCH 248/273] drm/sun4i: Add AFBC support to VI planes
 
 Route AFBC framebuffers through the channel decompressor while keeping
 the linear fetch path disabled. Advertise only modifier and format
@@ -12,26 +12,13 @@ the linear fetcher coarse scaling stages. Carry this distinction into
 VI scaler setup.
 
 Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
-[aiyengar: ported from the register-shadow API to regmap: the AFBC
- path clears the linear layer attribute with regmap_write() at the
- channel base, sun50i_afbc_init() takes no RCQ arguments and runs
- before the format/modifier selection, and the vi_layer hunks are
- rebased onto the older (yuv_support-less) DE33 format selection
- carried here]
-Assisted-by: LLM
-Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_ui_layer.c  |  2 +-
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c  | 75 ++++++++++++++++++++-----
- drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 15 ++---
- drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  2 +-
- 4 files changed, 70 insertions(+), 24 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-index aa20ecb3d..1737b60af 100644
+index dbaf5aa..358def1 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
-@@ -103,7 +103,7 @@ static void sun8i_ui_layer_update_coord(struct sun8i_layer *layer,
+@@ -96,7 +96,7 @@ static void sun8i_ui_layer_update_coord(struct sun8i_layer *layer,
  		if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
  			sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
  					      hscale, vscale, hphase, vphase,
@@ -41,7 +28,7 @@ index aa20ecb3d..1737b60af 100644
  		} else {
  			sun8i_ui_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
-index 09d7847b2..bfd8ae1df 100644
+index 67b2112..2937903 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
 @@ -11,10 +11,12 @@
@@ -56,16 +43,16 @@ index 09d7847b2..bfd8ae1df 100644
 +#include "sun50i_afbc.h"
  #include "sun8i_csc.h"
  #include "sun8i_mixer.h"
- #include "sun8i_vi_layer.h"
-@@ -26,6 +28,7 @@ static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
- 
- 	regmap_write(layer->regs,
- 		     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay), 0);
+ #include "sun8i_rdma.h"
+@@ -25,6 +27,7 @@ static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
+ {
+ 	sun8i_rdma_write(layer->layer_rdma,
+ 			 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
 +	sun50i_afbc_disable(layer);
  }
  
  static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
-@@ -61,7 +64,7 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
+@@ -59,7 +62,7 @@ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
  }
  
  static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
@@ -74,7 +61,7 @@ index 09d7847b2..bfd8ae1df 100644
  {
  	struct drm_plane_state *state = plane->state;
  	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(state->crtc);
-@@ -145,7 +148,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+@@ -138,7 +141,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
  
  		required = src_h * 100 / dst_h;
  
@@ -83,7 +70,7 @@ index 09d7847b2..bfd8ae1df 100644
  			DRM_DEBUG_DRIVER("Using vertical coarse scaling\n");
  			vm = src_h;
  			vn = (u32)ability * dst_h / 100;
-@@ -157,7 +160,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+@@ -150,7 +153,7 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
  		else
  			scanline = layer->cfg->scanline_rgb[layer->channel];
  
@@ -92,7 +79,7 @@ index 09d7847b2..bfd8ae1df 100644
  			DRM_DEBUG_DRIVER("Using horizontal coarse scaling\n");
  			hm = src_w;
  			hn = scanline;
-@@ -168,7 +171,8 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+@@ -161,7 +164,8 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
  		vscale = (src_h << 16) / dst_h;
  
  		sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
@@ -102,7 +89,7 @@ index 09d7847b2..bfd8ae1df 100644
  		sun8i_vi_scaler_enable(layer, true);
  	} else {
  		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
-@@ -262,11 +266,21 @@ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,
+@@ -250,11 +254,21 @@ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,
  	if (WARN_ON(!crtc_state))
  		return -EINVAL;
  
@@ -129,14 +116,7 @@ index 09d7847b2..bfd8ae1df 100644
  	}
  
  	min_scale = DRM_PLANE_NO_SCALING;
-@@ -289,16 +303,36 @@ static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,
- 	struct drm_plane_state *new_state = drm_atomic_get_new_plane_state(state,
- 									   plane);
- 	struct sun8i_layer *layer = plane_to_sun8i_layer(plane);
-+	u32 ch_base = sun8i_channel_base(layer);
- 
- 	if (!new_state->crtc || !new_state->visible) {
- 		sun8i_vi_layer_disable(layer);
+@@ -283,10 +297,27 @@ static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,
  		return;
  	}
  
@@ -145,10 +125,8 @@ index 09d7847b2..bfd8ae1df 100644
 -	sun8i_csc_config(layer, new_state);
 -	sun8i_vi_layer_update_buffer(layer, plane);
 +	if (drm_is_afbc(new_state->fb->modifier)) {
-+		/* The decompressor replaces the linear fetch unit. */
-+		regmap_write(layer->regs,
-+			     SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, layer->overlay),
-+			     0);
++		sun8i_rdma_write(layer->layer_rdma,
++				 SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
 +		sun50i_afbc_atomic_update(layer, plane);
 +		sun8i_vi_layer_update_coord(layer, plane, true);
 +		sun8i_csc_config(layer, new_state);
@@ -170,7 +148,7 @@ index 09d7847b2..bfd8ae1df 100644
  }
  
  static const struct drm_plane_helper_funcs sun8i_vi_layer_helper_funcs = {
-@@ -313,6 +347,7 @@ static const struct drm_plane_funcs sun8i_vi_layer_funcs = {
+@@ -301,6 +332,7 @@ static const struct drm_plane_funcs sun8i_vi_layer_funcs = {
  	.disable_plane		= drm_atomic_helper_disable_plane,
  	.reset			= drm_atomic_helper_plane_reset,
  	.update_plane		= drm_atomic_helper_update_plane,
@@ -178,7 +156,7 @@ index 09d7847b2..bfd8ae1df 100644
  };
  
  /*
-@@ -396,6 +431,10 @@ static const u32 sun8i_vi_layer_de3_formats[] = {
+@@ -384,6 +416,10 @@ static const u32 sun8i_vi_layer_de3_formats[] = {
  	DRM_FORMAT_YVU411,
  	DRM_FORMAT_YVU420,
  	DRM_FORMAT_YVU422,
@@ -189,7 +167,7 @@ index 09d7847b2..bfd8ae1df 100644
  };
  
  static const u32 sun8i_vi_layer_de3_no_yuv_formats[] = {
-@@ -425,7 +464,7 @@ static const u32 sun8i_vi_layer_de3_no_yuv_formats[] = {
+@@ -413,7 +449,7 @@ static const u32 sun8i_vi_layer_de3_no_yuv_formats[] = {
  	DRM_FORMAT_XRGB8888,
  };
  
@@ -198,24 +176,26 @@ index 09d7847b2..bfd8ae1df 100644
  	DRM_FORMAT_MOD_LINEAR,
  	DRM_FORMAT_MOD_INVALID
  };
-@@ -440,6 +479,7 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
- 	u32 supported_encodings, supported_ranges;
+@@ -441,6 +477,7 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  	unsigned int format_count;
  	struct sun8i_layer *layer;
-+	const u64 *modifiers;
  	const u32 *formats;
++	const u64 *modifiers;
+ 	u32 ch_base;
  	int ret;
  
-@@ -454,6 +494,8 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
- 	layer->regs = regs;
- 	layer->cfg = cfg;
+@@ -484,6 +521,10 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 			return ERR_PTR(-ENOMEM);
+ 	}
  
-+	sun50i_afbc_init(layer);
++	ret = sun50i_afbc_init(layer, rdma, reg_base);
++	if (ret)
++		return ERR_PTR(ret);
 +
  	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
  		if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
  			formats = sun8i_vi_layer_de3_formats;
-@@ -462,16 +504,19 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+@@ -492,16 +533,19 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
  			formats = sun8i_vi_layer_de3_no_yuv_formats;
  			format_count = ARRAY_SIZE(sun8i_vi_layer_de3_no_yuv_formats);
  		}
@@ -237,10 +217,10 @@ index 09d7847b2..bfd8ae1df 100644
  	if (ret) {
  		dev_err(drm->dev, "Couldn't initialize layer\n");
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
-index 7e46d045d..a677ed109 100644
+index 130237a..480829e 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
-@@ -949,7 +949,7 @@ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable)
+@@ -980,7 +980,7 @@ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable)
  void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
  			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
  			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
@@ -249,7 +229,7 @@ index 7e46d045d..a677ed109 100644
  {
  	unsigned int type = layer->cfg->scaler_type[layer->channel];
  	u32 chphase, cvphase;
-@@ -966,12 +966,13 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+@@ -994,12 +994,13 @@ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
  	insize = SUN8I_VI_SCALER_SIZE(src_w, src_h);
  	outsize = SUN8I_VI_SCALER_SIZE(dst_w, dst_h);
  
@@ -270,10 +250,10 @@ index 7e46d045d..a677ed109 100644
  		cvphase = (vphase >> 1) -
  			(1UL << (SUN8I_VI_SCALER_SCALE_FRAC - 2));
 diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
-index fd297d72a..0469e49f9 100644
+index 28a9a0e..c3c81bb 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
-@@ -77,6 +77,6 @@ void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable);
+@@ -79,6 +79,6 @@ int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_rdma *rdma,
  void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
  			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
  			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
@@ -281,3 +261,5 @@ index fd297d72a..0469e49f9 100644
 +			   const struct drm_format_info *format, bool afbc);
  
  #endif
+-- 
+2.51.0

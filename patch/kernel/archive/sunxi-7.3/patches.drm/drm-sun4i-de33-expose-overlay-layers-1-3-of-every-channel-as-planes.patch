@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 13 Nov 2026 20:53:15 +0000
+Subject: [PATCH] drm/sun4i: de33: Expose overlay layers 1-3 of every channel
+ as planes
+
+Each DE33 channel has four overlay layers but only layer 0 was a plane.
+Create a plane for each layer, with default zpos channel * 4 + layer so
+that the planes of a channel are adjacent in z. The decompressor and the
+colour pipeline act on the whole channel and stay on layer 0.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_afbc.c b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+index 2101e98..b0c69d2 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_afbc.c
++++ b/drivers/gpu/drm/sun4i/sun50i_afbc.c
+@@ -149,7 +149,7 @@ static const struct sun50i_afbc_format *sun50i_afbc_get_format(u32 format)
+ 
+ static bool sun50i_afbc_supported(struct sun8i_layer *layer)
+ {
+-	return layer->cfg->afbc_mask & BIT(layer->channel);
++	return layer->cfg->afbc_mask & BIT(layer->channel) && !layer->overlay;
+ }
+ 
+ bool sun50i_afbc_format_mod_supported(struct sun8i_layer *layer,
+diff --git a/drivers/gpu/drm/sun4i/sun50i_planes.c b/drivers/gpu/drm/sun4i/sun50i_planes.c
+index 6d6d28a..3b6166a 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -65,7 +65,7 @@ sun50i_planes_setup(struct device *dev, struct drm_device *drm,
+ 	const struct sun50i_planes_quirks *quirks;
+ 	struct drm_plane **drm_planes;
+ 	const struct default_map *map;
+-	unsigned int i;
++	unsigned int i, ovl, num;
+ 
+ 	if (!of_match_node(sun50i_planes_of_table, dev->of_node)) {
+ 		dev_err(dev, "Device is not planes driver!\n");
+@@ -85,39 +85,59 @@ sun50i_planes_setup(struct device *dev, struct drm_device *drm,
+ 	quirks = planes->quirks;
+ 	map = &quirks->def_map[mixer];
+ 
+-	drm_planes = devm_kcalloc(drm->dev, map->num_ch + 1,
+-				  sizeof(*drm_planes), GFP_KERNEL);
++	/* every overlay layer of a channel is a plane */
++	num = map->num_ch * SUN8I_LAYER_OVERLAYS;
++	drm_planes = devm_kcalloc(drm->dev, num + 1, sizeof(*drm_planes),
++				  GFP_KERNEL);
+ 	if (!drm_planes)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	for (i = 0; i < map->num_ch; i++) {
+ 		unsigned int phy_ch = map->map[i];
+-		struct sun8i_layer *layer;
+-		enum drm_plane_type type;
+-
+-		if ((i == 0 && map->num_ch == 1) || i == 1)
+-			type = DRM_PLANE_TYPE_PRIMARY;
+-		else
+-			type = DRM_PLANE_TYPE_OVERLAY;
+-
+-		if (phy_ch < UI_PLANE_OFFSET)
+-			layer = sun8i_vi_layer_init_one(drm, type, i, phy_ch,
+-							map->num_ch,
+-							&quirks->cfg, rdma,
+-							planes->base);
+-		else
+-			layer = sun8i_ui_layer_init_one(drm, type, i, phy_ch,
+-							map->num_ch,
+-							&quirks->cfg, rdma,
+-							planes->base);
+-
+-		if (IS_ERR(layer)) {
+-			dev_err(drm->dev,
+-				"Couldn't initialize DRM plane\n");
+-			return ERR_CAST(layer);
+-		}
++		struct sun8i_layer **chan_layers;
++
++		chan_layers = devm_kcalloc(drm->dev, SUN8I_LAYER_OVERLAYS,
++					   sizeof(*chan_layers), GFP_KERNEL);
++		if (!chan_layers)
++			return ERR_PTR(-ENOMEM);
++
++		for (ovl = 0; ovl < SUN8I_LAYER_OVERLAYS; ovl++) {
++			unsigned int n = i * SUN8I_LAYER_OVERLAYS + ovl;
++			struct sun8i_layer *layer;
++			enum drm_plane_type type;
+ 
+-		drm_planes[i] = &layer->plane;
++			if (!ovl && ((i == 0 && map->num_ch == 1) || i == 1))
++				type = DRM_PLANE_TYPE_PRIMARY;
++			else
++				type = DRM_PLANE_TYPE_OVERLAY;
++
++			if (phy_ch < UI_PLANE_OFFSET)
++				layer = sun8i_vi_layer_init_one(drm, type, i,
++								phy_ch, ovl, n,
++								num,
++								&quirks->cfg,
++								rdma,
++								planes->base,
++								chan_layers[0]);
++			else
++				layer = sun8i_ui_layer_init_one(drm, type, i,
++								phy_ch, ovl, n,
++								num,
++								&quirks->cfg,
++								rdma,
++								planes->base,
++								chan_layers[0]);
++
++			if (IS_ERR(layer)) {
++				dev_err(drm->dev,
++					"Couldn't initialize DRM plane\n");
++				return ERR_CAST(layer);
++			}
++
++			layer->chan_layers = chan_layers;
++			chan_layers[ovl] = layer;
++			drm_planes[n] = &layer->plane;
++		}
+ 	}
+ 
+ 	return drm_planes;
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index 9b2b273..dfbb901 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -714,9 +714,10 @@ static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
+ 		else
+ 			type = DRM_PLANE_TYPE_OVERLAY;
+ 
+-		layer = sun8i_vi_layer_init_one(drm, type, i, i, plane_cnt,
++		layer = sun8i_vi_layer_init_one(drm, type, i, i, 0, i,
++						plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+-						mixer->rdma, mixer->base);
++						mixer->rdma, mixer->base, NULL);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev,
+ 				"Couldn't initialize overlay plane\n");
+@@ -735,10 +736,10 @@ static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
+ 		else if (i == (mixer->cfg->ui_num - 1))
+ 			type = DRM_PLANE_TYPE_CURSOR;
+ 
+-		layer = sun8i_ui_layer_init_one(drm, type, index, index,
+-						plane_cnt,
++		layer = sun8i_ui_layer_init_one(drm, type, index, index, 0,
++						index, plane_cnt,
+ 						&mixer->cfg->lay_cfg,
+-						mixer->rdma, mixer->base);
++						mixer->rdma, mixer->base, NULL);
+ 		if (IS_ERR(layer)) {
+ 			dev_err(drm->dev, "Couldn't initialize %s plane\n",
+ 				i ? "overlay" : "primary");
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+index 9a13456..ac12ebd 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -291,10 +291,12 @@ static const struct reg_region ui_regions[] = {
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    int index, int phy_index,
++					    int overlay, int zpos,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_rdma *rdma,
+-					    void __iomem *reg_base)
++					    void __iomem *reg_base,
++					    struct sun8i_layer *chan0)
+ {
+ 	struct sun8i_layer *layer;
+ 	u32 ch_base;
+@@ -307,33 +309,42 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 	layer->type = SUN8I_LAYER_TYPE_UI;
+ 	layer->index = index;
+ 	layer->channel = phy_index;
+-	layer->overlay = 0;
++	layer->overlay = overlay;
+ 	layer->cfg = cfg;
+ 
+-	ch_base = sun8i_channel_base(layer);
+-	layer->layer_rdma = sun8i_rdma_add_unit(rdma, reg_base + ch_base,
+-						(layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-						 0x100000 : 0) + ch_base,
+-						0x100, ui_regions);
+-	if (!layer->layer_rdma)
+-		return ERR_PTR(-ENOMEM);
+-
+-	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+-		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+-			ret = sun8i_vi_scaler_init(layer, rdma, reg_base, 0x100000);
+-		else
+-			ret = sun8i_ui_scaler_init(layer, rdma, reg_base, 0);
+-		if (ret)
+-			return ERR_PTR(ret);
+-	}
++	/* the layers of a channel share its register units */
++	if (chan0) {
++		layer->layer_rdma = chan0->layer_rdma;
++		layer->scaler_rdma = chan0->scaler_rdma;
++		layer->csc_rdma = chan0->csc_rdma;
++		layer->afbc_rdma = chan0->afbc_rdma;
++		layer->fcc_rdma = chan0->fcc_rdma;
++	} else {
++		ch_base = sun8i_channel_base(layer);
++		layer->layer_rdma = sun8i_rdma_add_unit(rdma, reg_base + ch_base,
++							(layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++							 0x100000 : 0) + ch_base,
++							0x100, ui_regions);
++		if (!layer->layer_rdma)
++			return ERR_PTR(-ENOMEM);
++
++		if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
++			if (layer->cfg->de_type == SUN8I_MIXER_DE33)
++				ret = sun8i_vi_scaler_init(layer, rdma, reg_base, 0x100000);
++			else
++				ret = sun8i_ui_scaler_init(layer, rdma, reg_base, 0);
++			if (ret)
++				return ERR_PTR(ret);
++		}
+ 
+-	/* UI channels need CSC for YUV output support. */
+-	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+-		ret = sun8i_csc_init(layer, rdma, reg_base,
+-				     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-				     0x100000 : 0);
+-		if (ret)
+-			return ERR_PTR(ret);
++		/* UI channels need CSC for YUV output support. */
++		if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
++			ret = sun8i_csc_init(layer, rdma, reg_base,
++					     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++					     0x100000 : 0);
++			if (ret)
++				return ERR_PTR(ret);
++		}
+ 	}
+ 
+ 	/* possible crtcs are set later */
+@@ -360,7 +371,7 @@ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 		return ERR_PTR(ret);
+ 	}
+ 
+-	ret = drm_plane_create_zpos_property(&layer->plane, index,
++	ret = drm_plane_create_zpos_property(&layer->plane, zpos,
+ 					     0, plane_cnt - 1);
+ 	if (ret) {
+ 		dev_err(drm->dev, "Couldn't add zpos property\n");
+diff --git a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+index 69a430c..e92ed10 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -49,8 +49,10 @@ struct sun8i_layer;
+ struct sun8i_layer *sun8i_ui_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    int index, int phy_index,
++					    int overlay, int zpos,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_rdma *rdma,
+-					    void __iomem *reg_base);
++					    void __iomem *reg_base,
++					    struct sun8i_layer *chan0);
+ #endif /* _SUN8I_UI_LAYER_H_ */
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+index fca8719..b4e386a 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -534,10 +534,12 @@ static const struct reg_region fcc_regions[] = {
+ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    int index, int phy_index,
++					    int overlay, int zpos,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_rdma *rdma,
+-					    void __iomem *reg_base)
++					    void __iomem *reg_base,
++					    struct sun8i_layer *chan0)
+ {
+ 	u32 supported_encodings, supported_ranges;
+ 	unsigned int format_count;
+@@ -554,43 +556,52 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 	layer->type = SUN8I_LAYER_TYPE_VI;
+ 	layer->index = index;
+ 	layer->channel = phy_index;
+-	layer->overlay = 0;
++	layer->overlay = overlay;
+ 	layer->cfg = cfg;
+ 
+-	ch_base = sun8i_channel_base(layer);
+-	layer->layer_rdma = sun8i_rdma_add_unit(rdma, reg_base + ch_base,
+-						(layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-						 0x100000 : 0) + ch_base,
+-						0x100, vi_regions);
+-	if (!layer->layer_rdma)
+-		return ERR_PTR(-ENOMEM);
++	/* the layers of a channel share its register units */
++	if (chan0) {
++		layer->layer_rdma = chan0->layer_rdma;
++		layer->scaler_rdma = chan0->scaler_rdma;
++		layer->csc_rdma = chan0->csc_rdma;
++		layer->afbc_rdma = chan0->afbc_rdma;
++		layer->fcc_rdma = chan0->fcc_rdma;
++	} else {
++		ch_base = sun8i_channel_base(layer);
++		layer->layer_rdma = sun8i_rdma_add_unit(rdma, reg_base + ch_base,
++							(layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++							 0x100000 : 0) + ch_base,
++							0x100, vi_regions);
++		if (!layer->layer_rdma)
++			return ERR_PTR(-ENOMEM);
+ 
+-	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+-		ret = sun8i_vi_scaler_init(layer, rdma, reg_base,
+-					   layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-					   0x100000 : 0);
++		if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
++			ret = sun8i_vi_scaler_init(layer, rdma, reg_base,
++						   layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++						   0x100000 : 0);
++			if (ret)
++				return ERR_PTR(ret);
++		}
++
++		ret = sun8i_csc_init(layer, rdma, reg_base,
++				     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
++				     0x100000 : 0);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+-	}
+ 
+-	ret = sun8i_csc_init(layer, rdma, reg_base,
+-			     layer->cfg->de_type == SUN8I_MIXER_DE33 ?
+-			     0x100000 : 0);
+-	if (ret)
+-		return ERR_PTR(ret);
++		if (layer->cfg->de2_fcc_alpha) {
++			layer->fcc_rdma = sun8i_rdma_add_unit(rdma, reg_base + SUN8I_MIXER_FCC,
++							      SUN8I_MIXER_FCC, 0x94,
++							      fcc_regions);
++			if (!layer->fcc_rdma)
++				return ERR_PTR(-ENOMEM);
++		}
+ 
+-	if (layer->cfg->de2_fcc_alpha) {
+-		layer->fcc_rdma = sun8i_rdma_add_unit(rdma, reg_base + SUN8I_MIXER_FCC,
+-						      SUN8I_MIXER_FCC, 0x94,
+-						      fcc_regions);
+-		if (!layer->fcc_rdma)
+-			return ERR_PTR(-ENOMEM);
++		ret = sun50i_afbc_init(layer, rdma, reg_base);
++		if (ret)
++			return ERR_PTR(ret);
+ 	}
+ 
+-	ret = sun50i_afbc_init(layer, rdma, reg_base);
+-	if (ret)
+-		return ERR_PTR(ret);
+-
+ 	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+ 			formats = sun8i_vi_layer_de3_formats;
+@@ -599,7 +610,8 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 			formats = sun8i_vi_layer_de3_no_yuv_formats;
+ 			format_count = ARRAY_SIZE(sun8i_vi_layer_de3_no_yuv_formats);
+ 		}
+-		modifiers = layer->cfg->afbc_mask & BIT(phy_index) ?
++		/* the decompressor replaces the whole overlay */
++		modifiers = layer->cfg->afbc_mask & BIT(phy_index) && !overlay ?
+ 			    sun50i_afbc_modifiers : sun8i_layer_modifiers;
+ 	} else {
+ 		formats = sun8i_vi_layer_formats;
+@@ -636,7 +648,7 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 		}
+ 	}
+ 
+-	ret = drm_plane_create_zpos_property(&layer->plane, index,
++	ret = drm_plane_create_zpos_property(&layer->plane, zpos,
+ 					     0, plane_cnt - 1);
+ 	if (ret) {
+ 		dev_err(drm->dev, "Couldn't add zpos property\n");
+@@ -661,7 +673,8 @@ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 		return ERR_PTR(ret);
+ 	}
+ 
+-	if (layer->cfg->cdc_mask & BIT(phy_index)) {
++	/* the CDC is a channel unit, its pipeline is on overlay 0 */
++	if (layer->cfg->cdc_mask & BIT(phy_index) && !overlay) {
+ 		ret = sun50i_cdc_init(layer, rdma, reg_base);
+ 		if (ret) {
+ 			dev_err(drm->dev, "Couldn't add the colour pipeline\n");
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+index 4f8efd5..b18f59a 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -51,8 +51,10 @@ struct sun8i_layer;
+ struct sun8i_layer *sun8i_vi_layer_init_one(struct drm_device *drm,
+ 					    enum drm_plane_type type,
+ 					    int index, int phy_index,
++					    int overlay, int zpos,
+ 					    int plane_cnt,
+ 					    const struct sun8i_layer_cfg *cfg,
+ 					    struct sun8i_rdma *rdma,
+-					    void __iomem *reg_base);
++					    void __iomem *reg_base,
++					    struct sun8i_layer *chan0);
+ #endif /* _SUN8I_VI_LAYER_H_ */

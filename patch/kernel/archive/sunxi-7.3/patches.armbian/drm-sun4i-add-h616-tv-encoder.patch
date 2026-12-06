@@ -25,14 +25,9 @@ Allwinner BSP TVE code (de_tve_sun8iw11.c, used for sun50iw9).
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/Kconfig     |   9 +
- drivers/gpu/drm/sun4i/Makefile    |   1 +
- drivers/gpu/drm/sun4i/sun8i_tve.c | 712 ++++++++++++++++++++++++++++++
- 3 files changed, 722 insertions(+)
- create mode 100644 drivers/gpu/drm/sun4i/sun8i_tve.c
 
 diff --git a/drivers/gpu/drm/sun4i/Kconfig b/drivers/gpu/drm/sun4i/Kconfig
-index 111111111111..222222222222 100644
+index 0d1f37f..bad080e 100644
 --- a/drivers/gpu/drm/sun4i/Kconfig
 +++ b/drivers/gpu/drm/sun4i/Kconfig
 @@ -96,4 +96,13 @@ config DRM_SUN8I_TCON_TOP
@@ -50,17 +45,17 @@ index 111111111111..222222222222 100644
 +
  endif
 diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
-index 111111111111..222222222222 100644
+index 2571ba4..75e15f8 100644
 --- a/drivers/gpu/drm/sun4i/Makefile
 +++ b/drivers/gpu/drm/sun4i/Makefile
 @@ -43,3 +43,4 @@ obj-$(CONFIG_DRM_SUN6I_DSI)	+= sun6i_mipi_dsi.o
  obj-$(CONFIG_DRM_SUN8I_DW_HDMI)	+= sun8i-drm-hdmi.o
- obj-$(CONFIG_DRM_SUN8I_MIXER)	+= sun8i-mixer.o
+ obj-$(CONFIG_DRM_SUN8I_MIXER)	+= sun8i-mixer.o sun50i_wb.o
  obj-$(CONFIG_DRM_SUN8I_TCON_TOP) += sun8i_tcon_top.o
 +obj-$(CONFIG_DRM_SUN8I_TVE)	+= sun8i_tve.o
 diff --git a/drivers/gpu/drm/sun4i/sun8i_tve.c b/drivers/gpu/drm/sun4i/sun8i_tve.c
 new file mode 100644
-index 000000000000..222222222222
+index 0000000..7ea2ddd
 --- /dev/null
 +++ b/drivers/gpu/drm/sun4i/sun8i_tve.c
 @@ -0,0 +1,712 @@
@@ -776,5 +771,3 @@ index 000000000000..222222222222
 +MODULE_AUTHOR("Arun Iyengar <aiyengar1990@gmail.com>");
 +MODULE_DESCRIPTION("Allwinner H616 TV Encoder Driver");
 +MODULE_LICENSE("GPL");
--- 
-Armbian
