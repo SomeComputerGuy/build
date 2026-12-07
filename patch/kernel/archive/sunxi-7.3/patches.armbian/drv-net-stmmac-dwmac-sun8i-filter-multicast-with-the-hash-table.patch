@@ -43,15 +43,16 @@ index 252588c..c7e28fe 100644
  #define EMAC_MDIO_CMD   0x48
  #define EMAC_MDIO_DATA  0x4C
  #define EMAC_MACADDR_HI(reg) (0x50 + (reg) * 8)
-@@ -218,6 +222,7 @@ static const struct emac_variant emac_variant_h6 = {
+@@ -218,7 +222,8 @@ static const struct emac_variant emac_variant_h6 = {
  
  /* Used in EMAC_RX_FRM_FLT */
  #define EMAC_FRM_FLT_RXALL              BIT(0)
 +#define EMAC_FRM_FLT_HASH_MULTICAST	BIT(9)
+ #define EMAC_FRM_FLT_CTL                BIT(13)
  #define EMAC_FRM_FLT_MULTICAST          BIT(16)
  
  /* Used in RX_CTL1*/
-@@ -878,41 +883,45 @@ static void sun8i_dwmac_set_filter(struct mac_device_info *hw,
+@@ -878,40 +883,44 @@ static void sun8i_dwmac_set_filter(struct mac_device_info *hw,
  				   struct net_device *dev)
  {
  	void __iomem *ioaddr = hw->pcsr;
@@ -63,7 +64,6 @@ index 252588c..c7e28fe 100644
 +	int i = 1;
 +	u32 v;
  
- 	/* drop control frames; RX_FLOW_CTL_EN still acts on PAUSE */
  	v = 0;
  
  	if (dev->flags & IFF_PROMISC) {
