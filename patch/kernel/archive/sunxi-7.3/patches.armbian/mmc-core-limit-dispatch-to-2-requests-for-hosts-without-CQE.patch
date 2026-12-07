@@ -1,0 +1,175 @@
+From 176de8e97715765180f1c8997b40e4d782983a90 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 7 Dec 2026 00:07:54 +0000
+Subject: [PATCH] mmc: core: Limit dispatch to 2 requests for hosts without CQE
+
+Without CQE or HSQ, the host runs one request while mmc_mq_queue_rq()
+prepares the next one and waits for the first to finish. The tag set
+still has 64 tags, so blk-mq moves up to 64 requests from the I/O
+scheduler to its dispatch list and then issues them in list order.
+The scheduler cannot reorder them any more, and a read waits behind
+all of the writes that were moved before it.
+
+Add .get_budget/.put_budget and allow 2 requests in the core at a time
+on these hosts. Requests then stay in the scheduler until the core can
+take them. The tag set keeps 64 tags, so the scheduler keeps its
+default 128 requests. Reducing the tag set depth instead also shrinks
+the scheduler to 2 x depth requests, and with bfq and 4 requests reads
+still stalled.
+
+On an Orange Pi Zero2 (H616, SD card at about 4 MB/s), a 96 MiB write
+burst made reads wait up to 12.8 s with none, mq-deadline or bfq. With
+bfq, 128 scheduler requests and 4 driver tags, the longest read wait
+was 2.4-4.9 s and 4K video playback from the card did not stall.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/mmc/core/block.c |  2 ++
+ drivers/mmc/core/queue.c | 46 ++++++++++++++++++++++++++++++++++++++++
+ drivers/mmc/core/queue.h |  4 ++++
+ 3 files changed, 52 insertions(+)
+
+diff --git a/drivers/mmc/core/block.c b/drivers/mmc/core/block.c
+index c03eb77f0348..7cc9c8c4a9c4 100644
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -2129,6 +2129,8 @@ static void mmc_blk_mq_dec_in_flight(struct mmc_queue *mq, enum mmc_issue_type i
+ 
+ 	if (put_card)
+ 		mmc_put_card(mq->card, &mq->ctx);
++
++	mmc_queue_put_budget(mq);
+ }
+ 
+ static void mmc_blk_mq_post_req(struct mmc_queue *mq, struct request *req,
+diff --git a/drivers/mmc/core/queue.c b/drivers/mmc/core/queue.c
+index 98374a0230cb..c2bc0720e8d4 100644
+--- a/drivers/mmc/core/queue.c
++++ b/drivers/mmc/core/queue.c
+@@ -237,6 +237,41 @@ static void mmc_mq_exit_request(struct blk_mq_tag_set *set, struct request *req,
+ 	mq_rq->sg = NULL;
+ }
+ 
++static int mmc_mq_get_budget(struct request_queue *q)
++{
++	struct mmc_queue *mq = q->queuedata;
++
++	if (!mq->budget_max)
++		return 0;
++
++	return atomic_add_unless(&mq->budget, 1, mq->budget_max) ? 0 : -1;
++}
++
++void mmc_queue_put_budget(struct mmc_queue *mq)
++{
++	if (!mq->budget_max)
++		return;
++
++	/* A dispatch that found the budget full needs a new queue run */
++	if (atomic_dec_return(&mq->budget) == mq->budget_max - 1)
++		blk_mq_run_hw_queues(mq->queue, true);
++}
++
++static void mmc_mq_put_budget(struct request_queue *q, int budget_token)
++{
++	mmc_queue_put_budget(q->queuedata);
++}
++
++static void mmc_mq_set_rq_budget_token(struct request *req, int token)
++{
++	req_to_mmc_queue_req(req)->budget_token = token;
++}
++
++static int mmc_mq_get_rq_budget_token(struct request *req)
++{
++	return req_to_mmc_queue_req(req)->budget_token;
++}
++
+ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 				    const struct blk_mq_queue_data *bd)
+ {
+@@ -251,6 +286,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 	blk_status_t ret;
+ 
+ 	if (mmc_card_removed(mq->card)) {
++		mmc_queue_put_budget(mq);
+ 		req->rq_flags |= RQF_QUIET;
+ 		return BLK_STS_IOERR;
+ 	}
+@@ -261,6 +297,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 
+ 	if (mq->recovery_needed || mq->busy) {
+ 		spin_unlock_irq(&mq->lock);
++		mmc_queue_put_budget(mq);
+ 		return BLK_STS_RESOURCE;
+ 	}
+ 
+@@ -341,6 +378,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 		spin_unlock_irq(&mq->lock);
+ 		if (put_card)
+ 			mmc_put_card(card, &mq->ctx);
++		mmc_queue_put_budget(mq);
+ 	} else {
+ 		WRITE_ONCE(mq->busy, false);
+ 	}
+@@ -350,6 +388,10 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 
+ static const struct blk_mq_ops mmc_mq_ops = {
+ 	.queue_rq	= mmc_mq_queue_rq,
++	.get_budget	= mmc_mq_get_budget,
++	.put_budget	= mmc_mq_put_budget,
++	.set_rq_budget_token = mmc_mq_set_rq_budget_token,
++	.get_rq_budget_token = mmc_mq_get_rq_budget_token,
+ 	.init_request	= mmc_mq_init_request,
+ 	.exit_request	= mmc_mq_exit_request,
+ 	.complete	= mmc_blk_mq_complete,
+@@ -423,6 +465,9 @@ static inline bool mmc_merge_capable(struct mmc_host *host)
+ /* Set queue depth to get a reasonable value for q->nr_requests */
+ #define MMC_QUEUE_DEPTH 64
+ 
++/* One request in progress and one being prepared */
++#define MMC_QUEUE_BUDGET 2
++
+ /**
+  * mmc_init_queue - initialise a queue structure.
+  * @mq: mmc queue
+@@ -453,6 +498,7 @@ struct gendisk *mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
+ 			min_t(int, card->ext_csd.cmdq_depth, host->cqe_qdepth);
+ 	else
+ 		mq->tag_set.queue_depth = MMC_QUEUE_DEPTH;
++	mq->budget_max = host->cqe_enabled ? 0 : MMC_QUEUE_BUDGET;
+ 	mq->tag_set.numa_node = NUMA_NO_NODE;
+ 	mq->tag_set.flags = BLK_MQ_F_BLOCKING;
+ 	mq->tag_set.nr_hw_queues = 1;
+diff --git a/drivers/mmc/core/queue.h b/drivers/mmc/core/queue.h
+index dd7211e3a6d5..caba4c25a77a 100644
+--- a/drivers/mmc/core/queue.h
++++ b/drivers/mmc/core/queue.h
+@@ -72,6 +72,7 @@ struct mmc_queue_req {
+ 	u8			ioc_count;
+ 	u8			retries;
+ 	u8			flags;
++	int			budget_token;
+ };
+ 
+ struct mmc_queue {
+@@ -82,6 +83,8 @@ struct mmc_queue {
+ 	struct request_queue	*queue;
+ 	spinlock_t		lock;
+ 	int			in_flight[MMC_ISSUE_MAX];
++	atomic_t		budget;
++	int			budget_max;
+ 	unsigned int		cqe_busy;
+ #define MMC_CQE_DCMD_BUSY	BIT(0)
+ 	bool			busy;
+@@ -102,6 +105,7 @@ struct gendisk *mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
+ extern void mmc_cleanup_queue(struct mmc_queue *);
+ extern void mmc_queue_suspend(struct mmc_queue *);
+ extern void mmc_queue_resume(struct mmc_queue *);
++void mmc_queue_put_budget(struct mmc_queue *mq);
+ extern unsigned int mmc_queue_map_sg(struct mmc_queue *,
+ 				     struct mmc_queue_req *);
+ 
+-- 
+2.55.0
+
