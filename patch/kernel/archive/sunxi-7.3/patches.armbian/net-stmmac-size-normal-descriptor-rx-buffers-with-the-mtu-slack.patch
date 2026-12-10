@@ -19,6 +19,15 @@ cumulative jumbo series (k13v3-6) intentionally allows larger MTUs
 with spanning RX. dma_conf->max_frame keeps the frame length without
 the slack.
 
+In ring mode, arm RX buffer 2 only for 16 KiB buffers: that is the
+only size whose second address is programmed into des3 (ring_mode.c),
+and normal descriptors have no set_sec_addr callback. Below 16 KiB
+RBS2 was armed with des3 unset, so a peer frame over MTU 2000
+(GMAC_CONTROL_JE on dwmac1000) could be DMA-written to address 0 or a
+stale timestamp. The cumulative tree has the identical
+ndesc_rx_set_on_ring(), so the guard is ported here; the upstream
+max_mtu cap itself stays unported (see above).
+
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
@@ -55,3 +64,18 @@ diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/eth
  	/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
  	bfsize = stmmac_set_16kib_bfsize(priv, len);
  	if (bfsize < 0)
+diff --git a/drivers/net/ethernet/stmicro/stmmac/descs_com.h b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+--- a/drivers/net/ethernet/stmicro/stmmac/descs_com.h
++++ b/drivers/net/ethernet/stmicro/stmmac/descs_com.h
+@@ -57,7 +57,10 @@
+ /* Normal descriptors */
+ static inline void ndesc_rx_set_on_ring(struct dma_desc *p, int end, int bfsize)
+ {
+-	if (bfsize >= BUF_SIZE_2KiB) {
++	/* Buffer 2 needs the address in des3, programmed only for
++	 * 16 KiB buffers; normal descriptors have no set_sec_addr.
++	 */
++	if (bfsize >= BUF_SIZE_16KiB) {
+ 		int bfsize2;
+ 
+ 		bfsize2 = min(bfsize - BUF_SIZE_2KiB + 1, BUF_SIZE_2KiB - 1);
