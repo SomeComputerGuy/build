@@ -1,7 +1,7 @@
-From a1024f3d3e1650399c50233a969649e61924a557 Mon Sep 17 00:00:00 2001
+From 54ebfaf86f353617c1e8c330365672d4266dcc46 Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
 Date: Tue, 27 Oct 2026 11:10:57 -0600
-Subject: [PATCH 2/9] serial: 8250_dw: preserve BUSY-safe fractional divisor
+Subject: [PATCH 02/11] serial: 8250_dw: preserve BUSY-safe fractional divisor
  programming
 
 dw8250_probe() installs a divisor setter that makes the UART idle and

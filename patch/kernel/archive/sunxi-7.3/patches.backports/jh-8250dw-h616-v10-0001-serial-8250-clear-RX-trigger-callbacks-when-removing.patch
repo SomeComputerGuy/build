@@ -1,8 +1,8 @@
-From deac52fbfd5ba18b92da101d42f79f2a8261b1d9 Mon Sep 17 00:00:00 2001
+From 6c0f9350aa99a428eaf21ee83fd696aafe2c0d0a Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
 Date: Sat, 24 Oct 2026 14:05:57 -0600
-Subject: [PATCH 1/9] serial: 8250: clear RX trigger callbacks when removing a
- port
+Subject: [PATCH 01/11] serial: 8250: clear RX trigger callbacks when removing
+ a port
 
 serial8250_unregister_port() removes the device supplied by a driver and
 normally re-registers the persistent slot as an unknown legacy port. The
