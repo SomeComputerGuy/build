@@ -15,7 +15,7 @@ register cleared, master 6 is translated through the page table anyway.
 
 Add a mask of the implemented masters to the variant and give the H616
 its own variant with master 6. The H6 and A523 keep masters 0-5.
-Nothing uses master 6 yet (no G2D driver), so this changes no current
+Master 6 is the G2D, whose driver this series adds, so this changes no current
 behaviour; it is needed before a G2D node gets `iommus = <&iommu 6>`.
 
 Assisted-by: LLM
