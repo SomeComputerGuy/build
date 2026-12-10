@@ -38,6 +38,8 @@ when the hard stop has not taken effect 0.5 s later
   with TERMINATED (-ECANCELED). That job is hung, so it gets karma and a
   devcoredump, as before. The stopped jobs on the other slots are
   resumed; nothing is reset.
+- A job soft-stopped JOB_SOFT_STOP_MAX_RESUMES times is dumped and
+  reset instead, so reaching task boundaries cannot pin a slot forever.
 - The GPU is reset when the hard stop has not taken effect after
   JOB_HARD_STOP_TIMEOUT_MS (0.5 s). The job that did not stop is failed
   with -ECANCELED rather than restarted, as it would only time out
@@ -63,13 +65,14 @@ boundary, pass in 4-6 s.
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c | 226 ++++++++++++++++++++----
- 1 file changed, 196 insertions(+), 30 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.h | 1 +
+ 2 files changed, 202 insertions(+), 30 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
 index 27a098c..d1cbdca 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -25,6 +25,25 @@
+@@ -25,6 +25,27 @@
  #define MAX_JM_CTX_PER_FILE 64
  #define JOB_TIMEOUT_MS 500
  
@@ -85,6 +88,8 @@ index 27a098c..d1cbdca 100644
 + */
 +#define JOB_SOFT_STOP_TIMEOUT_MS 5000
 +#define JOB_HARD_STOP_TIMEOUT_MS 500
++/* Resumes before a still-active job is failed instead of resumed again */
++#define JOB_SOFT_STOP_MAX_RESUMES 100
 +
 +/* reset.pending while panfrost_reset() is only to stop the slots, to resume
 + * the jobs of a timeout that found its job still running. A request for a
@@ -313,7 +318,7 @@ index 27a098c..d1cbdca 100644
  
  	/*
  	 * If the GPU managed to complete this jobs fence, the timeout has
-@@ -829,18 +962,51 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
+@@ -829,18 +962,56 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
  		return DRM_GPU_SCHED_STAT_NO_HANG;
  	}
  
@@ -334,6 +339,11 @@ index 27a098c..d1cbdca 100644
 +	js_status = job_read(pfdev, JS_STATUS(js));
 +	job_active = js_status == DRM_PANFROST_EXCEPTION_ACTIVE;
 +
++	if (job_active && ++job->soft_stop_count >= JOB_SOFT_STOP_MAX_RESUMES) {
++		dev_err(pfdev->base.dev, "job still active after %u soft-stops, resetting instead of resuming it again\n",
++			job->soft_stop_count);
++		job_active = false;
++	}
 +	/* A job that completed after the checks above is not active either:
 +	 * its interrupt is then pending, or being handled.
 +	 */
@@ -384,6 +394,15 @@ index 27a098c..d1cbdca 100644
  	pm_runtime_put_autosuspend(pfdev->base.dev);
  }
  
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
+index 8c1515662..0ed45e28b 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.h
++++ b/drivers/gpu/drm/panfrost/panfrost_job.h
+@@ -41,4 +41,5 @@ struct panfrost_job {
+ 	bool started;
+ 	ktime_t start_time;
+ 	u64 start_cycles;
++	unsigned int soft_stop_count;
+ };
 -- 
 2.55.0
-

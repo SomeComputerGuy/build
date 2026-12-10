@@ -11,8 +11,8 @@ and _next == busy snapshot from last JOB_IRQ_CLEAR"). For a job started
 into an idle slot, the usual case for an OpenCL queue that submits one
 kernel at a time, it shows the slot idle and the wait ends at once.
 
-The GPU reset that follows hides this by killing the job. With the job
-resumed instead (next patch), it was removed from pfdev->jobs[] and
+The GPU reset hides this. With a job resumed instead of reset, its
+resubmission was removed from pfdev->jobs[] and
 resubmitted while its first run was still stopping. When the first run
 reported DONE, the handler signalled the resubmission's fence, the job
 manager started the resubmission from _NEXT, and its completion found no

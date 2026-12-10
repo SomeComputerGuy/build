@@ -13,7 +13,15 @@ later jobs are not started until one of them times out and is blamed.
 Queue the reset work instead.
 
 Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=2
+Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=16
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+v6: new (Sashiko on v5 02/17 and 16/17). Not reproduced on Mali-G31:
+the fault path is gated on HW_ISSUE_TTRX_3076, unreachable there.
+The c156 regression (j469, PF-LONG/PF-MIX PASS) does not exercise
+it. W=1 clean on panfrost_job.o.
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c | 6 ++----
  1 file changed, 2 insertions(+), 4 deletions(-)
