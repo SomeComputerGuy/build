@@ -3,16 +3,20 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 13:46:38 +0000
 Subject: [PATCH] drm/sun4i: de3: Add XBGR2101010 support
 
+This follows Jernej Skrabec's XRGB2101010 patch and needs his "Use
+layer alpha for VI formats without pixel alpha".
+
+DE3 VI planes offer ABGR2101010 and XRGB2101010 but not XBGR2101010,
+so userspace cannot put a 10-bit BGR buffer without alpha on a plane.
+
 Use the ABGR2101010 fetch layout with layer alpha for XBGR2101010.
 
-Also add XBGR2101010 and XRGB2101010 to the DE3 no-YUV format list.
-XRGB2101010 was missed there when it was added to the DE3 list.
-
+Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/sun4i/sun8i_mixer.c    | 4 ++++
- drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 3 +++
- 2 files changed, 7 insertions(+)
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 1 +
+ 2 files changed, 5 insertions(+)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
 index 0bd11e4..4d700af 100644
@@ -41,16 +45,6 @@ index f43b13d..28a43b7 100644
  	DRM_FORMAT_XBGR8888,
  	DRM_FORMAT_XRGB2101010,
  	DRM_FORMAT_XRGB8888,
-@@ -513,7 +514,9 @@ static const u32 sun8i_vi_layer_de3_no_yuv_formats[] = {
- 	DRM_FORMAT_RGBA5551,
- 	DRM_FORMAT_RGBA8888,
- 	DRM_FORMAT_RGBX8888,
-+	DRM_FORMAT_XBGR2101010,
- 	DRM_FORMAT_XBGR8888,
-+	DRM_FORMAT_XRGB2101010,
- 	DRM_FORMAT_XRGB8888,
- };
- 
 -- 
 2.55.0
 
