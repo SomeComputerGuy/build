@@ -1,4 +1,4 @@
-From b055db3e5e8eb05afaec34c93a36c1c74acc84d8 Mon Sep 17 00:00:00 2001
+From 3e58301187f7c10636b013e37eb982aa02635d22 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 4 Dec 2026 10:34:42 +0000
 Subject: [PATCH] drm/panfrost: Write the _NEXT registers under the job lock
@@ -25,9 +25,8 @@ v6: the JS_COMMAND_NEXT check now also runs under job_lock
 (Sashiko on v5 12/17). Not reproduced on Mali-G31 (needs a fault
 with a job in _NEXT and a submit on another CPU in the same few
 instructions). The _NEXT writes were regression-tested on c156
-(j469, PF-LONG/PF-MIX PASS); this check move is W=1 clean only,
-board rerun packaged (w2pf PF legs on the mirrored
-cumulative kernel); the check move itself has no
+(j469, PF-LONG/PF-MIX PASS) and on c175 lockdep
+(z2-j566, PF legs PASS); the check move itself has no
 deterministic trigger.
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c | 29 ++++++++++++++-----------

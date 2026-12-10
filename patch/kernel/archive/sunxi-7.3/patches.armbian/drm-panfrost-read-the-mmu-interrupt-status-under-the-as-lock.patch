@@ -1,7 +1,9 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 96f2e5eafc2fd4794199c455c52cb642540065c1 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 09:20:05 +0000
 Subject: [PATCH] drm/panfrost: Read the MMU interrupt status under the AS lock
+
+Found by Sashiko's review of v1.
 
 Disabling an AS kills its job with another fault, so the raw fault bit
 of the AS stays set. The IRQ thread ignores it when it re-reads the
@@ -19,8 +21,6 @@ thread, which restores ~as_faulty_mask under as_lock before returning;
 at worst the unlocked write costs one spurious thread pass.
 
 Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
-Reported-by: Sashiko <sashiko-bot@kernel.org>
-Closes: https://lore.kernel.org/all/20261121-panfrost-mmu-as-mask-v1-1-13ffb84d5562@gmail.com
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
