@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:34:42 +0000
+Subject: [PATCH] drm/panfrost: Write the _NEXT registers under the job lock
+
+After a job fault the IRQ thread holds the next job of the slot with a
+NOP, signals the fence of the faulted job and restarts the held job
+last. The signal frees a scheduler credit, so panfrost_job_hw_submit()
+can run on another CPU and overwrite the _NEXT registers before the
+held job is restarted. That job is then lost and the new one runs
+twice.
+
+Write the registers with the job lock held.
+
+Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_job.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 87c09a0..3136b87 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -256,11 +256,6 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+ 
+ 	panfrost_devfreq_record_busy(&pfdev->pfdevfreq);
+ 
+-	job_write(pfdev, JS_HEAD_NEXT_LO(js), lower_32_bits(jc_head));
+-	job_write(pfdev, JS_HEAD_NEXT_HI(js), upper_32_bits(jc_head));
+-
+-	panfrost_job_write_affinity(pfdev, job->requirements, js);
+-
+ 	/* start MMU, medium priority, cache clean/flush on end, clean/flush on
+ 	 * start */
+ 	cfg |= JS_CONFIG_THREAD_PRI(8) |
+@@ -274,6 +269,13 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+ 	if (panfrost_has_hw_issue(pfdev, HW_ISSUE_10649))
+ 		cfg |= JS_CONFIG_START_MMU;
+ 
++	spin_lock(&pfdev->js->job_lock);
++
++	job_write(pfdev, JS_HEAD_NEXT_LO(js), lower_32_bits(jc_head));
++	job_write(pfdev, JS_HEAD_NEXT_HI(js), upper_32_bits(jc_head));
++
++	panfrost_job_write_affinity(pfdev, job->requirements, js);
++
+ 	job_write(pfdev, JS_CONFIG_NEXT(js), cfg);
+ 
+ 	if (panfrost_has_hw_feature(pfdev, HW_FEATURE_FLUSH_REDUCTION))
+@@ -281,7 +283,6 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+ 
+ 	/* GO ! */
+ 
+-	spin_lock(&pfdev->js->job_lock);
+ 	subslot = panfrost_enqueue_job(pfdev, js, job);
+ 	job->started = false;
+ 	/* Don't queue the job if a reset is in progress */
