@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2fb8f3e2496121c61a3748bf2427ba8a6a04576d Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 3 Nov 2026 08:13:55 +0000
 Subject: [PATCH] media: cedrus: jpeg: fix 4:1:1, refuse greyscale
@@ -22,19 +22,31 @@ pre-filled with a marker byte):
   trigger-write and MCU-size variant tried. Refuse it, so userspace can
   fall back to software.
 
+Allocate the 4:1:1 bounce buffer with dma_alloc_noncontiguous().
+Behind an IOMMU it takes single pages and maps them at one DMA
+address. It does not take one contiguous 2 MiB block (1920x1080)
+from CMA. With a contiguous buffer, a 1920x1080 4:1:1 decode took
+4.4 s and 17.3 s from QBUF to DQBUF on an Orange Pi Zero2 (H616,
+1 GiB, 64 MiB CMA).
+
+Map the buffer with dma_vmap_noncontiguous(). The allocation
+zeroes the buffer through the CPU cache and does not clean it.
+Sync the buffer for the device before each job and for the CPU
+after it.
+
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/staging/media/sunxi/cedrus/cedrus.h   |   8 +
  .../staging/media/sunxi/cedrus/cedrus_hw.c    |   3 +
- .../staging/media/sunxi/cedrus/cedrus_jpeg.c  | 248 +++++++++++++-----
- 3 files changed, 192 insertions(+), 67 deletions(-)
+ .../staging/media/sunxi/cedrus/cedrus_jpeg.c  | 279 +++++++++++++-----
+ 3 files changed, 223 insertions(+), 67 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index 5c927a0c7..b555c5769 100644
+index 28caf90..278b4d6 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -279,6 +279,13 @@ struct cedrus_ctx {
+@@ -266,6 +266,13 @@ struct cedrus_ctx {
  		} avs2;
  		struct {
  			unsigned int	subsampling;
@@ -43,12 +55,12 @@ index 5c927a0c7..b555c5769 100644
 +			unsigned int	width;
 +			unsigned int	height;
 +			void		*chroma_buf;
-+			dma_addr_t	chroma_buf_dma;
++			struct sg_table	*chroma_sgt;
 +			size_t		chroma_buf_size;
  		} jpeg;
- 		struct {
- 			void		*mb_info_buf;
-@@ -308,6 +315,7 @@ struct cedrus_dec_ops {
+ 	} codec;
+ };
+@@ -288,6 +295,7 @@ struct cedrus_dec_ops {
  			     enum cedrus_irq_status *status);
  	unsigned int (*extra_cap_size)(struct cedrus_ctx *ctx,
  				       struct v4l2_pix_format *pix_fmt);
@@ -57,7 +69,7 @@ index 5c927a0c7..b555c5769 100644
  
  #define CEDRUS_WATCHDOG_TIMEOUT_MS	2000
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-index 08edea898..90401bdae 100644
+index 4ae3292..d09635b 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 @@ -296,6 +296,9 @@ static irqreturn_t cedrus_irq(int irq, void *data)
@@ -71,18 +83,20 @@ index 08edea898..90401bdae 100644
  					 state);
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
-index 91929716f..d0e9a4053 100644
+index 9192971..0a5d724 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,9 @@
   * Copyright (C) 2022 Emmanuel Gil Peyrot <linkmauve@linkmauve.fr>
   */
  
 +#include <linux/dma-mapping.h>
++#include <linux/highmem.h>
++#include <linux/scatterlist.h>
  #include <linux/string.h>
  
  #include <media/videobuf2-dma-contig.h>
-@@ -228,6 +229,18 @@ static int cedrus_jpeg_fail(struct cedrus_ctx *ctx, const char *what)
+@@ -228,6 +231,45 @@ static int cedrus_jpeg_fail(struct cedrus_ctx *ctx, const char *what)
  	return -EINVAL;
  }
  
@@ -91,17 +105,44 @@ index 91929716f..d0e9a4053 100644
 +	if (!ctx->codec.jpeg.chroma_buf)
 +		return;
 +
-+	dma_free_noncoherent(ctx->dev->dev, ctx->codec.jpeg.chroma_buf_size,
-+			     ctx->codec.jpeg.chroma_buf,
-+			     ctx->codec.jpeg.chroma_buf_dma, DMA_FROM_DEVICE);
++	dma_vunmap_noncontiguous(ctx->dev->dev, ctx->codec.jpeg.chroma_buf);
++	dma_free_noncontiguous(ctx->dev->dev, ctx->codec.jpeg.chroma_buf_size,
++			       ctx->codec.jpeg.chroma_sgt, DMA_FROM_DEVICE);
 +	ctx->codec.jpeg.chroma_buf = NULL;
++	ctx->codec.jpeg.chroma_sgt = NULL;
 +	ctx->codec.jpeg.chroma_buf_size = 0;
++}
++
++static int cedrus_jpeg_alloc_chroma(struct cedrus_ctx *ctx, size_t size)
++{
++	struct device *dev = ctx->dev->dev;
++	struct sg_table *sgt;
++	void *vaddr;
++
++	cedrus_jpeg_free_chroma(ctx);
++
++	sgt = dma_alloc_noncontiguous(dev, size, DMA_FROM_DEVICE,
++				      GFP_KERNEL | __GFP_ZERO, 0);
++	if (!sgt)
++		return -ENOMEM;
++
++	vaddr = dma_vmap_noncontiguous(dev, size, sgt);
++	if (!vaddr) {
++		dma_free_noncontiguous(dev, size, sgt, DMA_FROM_DEVICE);
++		return -ENOMEM;
++	}
++
++	ctx->codec.jpeg.chroma_buf = vaddr;
++	ctx->codec.jpeg.chroma_sgt = sgt;
++	ctx->codec.jpeg.chroma_buf_size = size;
++
++	return 0;
 +}
 +
  static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  {
  	struct cedrus_dev *dev = ctx->dev;
-@@ -248,7 +261,9 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -248,7 +290,9 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	const u8 *quant_y, *quant_c;
  	unsigned int mcu_w, mcu_h, i;
  	u32 reg, subsampling;
@@ -112,7 +153,7 @@ index 91929716f..d0e9a4053 100644
  	unsigned long size;
  	void *src_vaddr;
  	u16 width, height;
-@@ -274,9 +289,13 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -274,9 +318,13 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	if (header.frame.precision != 8)
  		return cedrus_jpeg_fail(ctx, "sample precision is not 8 bits");
  
@@ -129,7 +170,7 @@ index 91929716f..d0e9a4053 100644
  
  	/* One interleaved scan carrying every component. */
  	if (scan_header.num_components != header.frame.num_components)
-@@ -290,50 +309,51 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -290,50 +338,51 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	if (header.ecs_offset >= size)
  		return cedrus_jpeg_fail(ctx, "no entropy coded data");
  
@@ -223,7 +264,7 @@ index 91929716f..d0e9a4053 100644
  	/*
  	 * The engine writes whole MCUs: the picture must fit the capture
  	 * buffer, and its MCU-padded width the line stride.
-@@ -352,13 +372,12 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -352,13 +401,12 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	/* Quantisation: Y and one table shared by Cb and Cr. */
  	quant_y = cedrus_jpeg_get_quant(quantization_tables,
  					comp[0].quantization_table_selector);
@@ -240,7 +281,7 @@ index 91929716f..d0e9a4053 100644
  		     comp[1].quantization_table_selector) {
  		const u8 *quant_cr = cedrus_jpeg_get_quant(quantization_tables,
  				comp[2].quantization_table_selector);
-@@ -370,7 +389,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -370,7 +418,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	/* Huffman: Y-DC, Y-AC, C-DC, C-AC. */
  	for (i = 0; i < 2; i++) {
  		struct v4l2_jpeg_scan_component_spec *sc =
@@ -249,7 +290,7 @@ index 91929716f..d0e9a4053 100644
  
  		ret = cedrus_jpeg_get_huff(huffman_tables, false,
  					   sc->dc_entropy_coding_table_selector,
-@@ -383,8 +402,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -383,8 +431,7 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  			return cedrus_jpeg_fail(ctx, "invalid DHT table");
  	}
  
@@ -259,7 +300,7 @@ index 91929716f..d0e9a4053 100644
  	     scan_header.component[1].dc_entropy_coding_table_selector ||
  	     scan_header.component[2].ac_entropy_coding_table_selector !=
  	     scan_header.component[1].ac_entropy_coding_table_selector)) {
-@@ -411,18 +429,25 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -411,18 +458,25 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	dst_luma_addr = cedrus_dst_buf_addr(ctx, dst_buf, 0);
  	dst_chroma_addr = cedrus_dst_buf_addr(ctx, dst_buf, 1);
  
@@ -282,22 +323,22 @@ index 91929716f..d0e9a4053 100644
 +		/* 4:1:1 chroma: height rows at the luma stride */
 +		size_t need = (size_t)dst_fmt->bytesperline *
 +			      (ALIGN(height, 16) + 16);
++		struct sg_table *sgt;
 +
 +		if (ctx->codec.jpeg.chroma_buf_size < need) {
-+			cedrus_jpeg_free_chroma(ctx);
-+			ctx->codec.jpeg.chroma_buf =
-+				dma_alloc_noncoherent(dev->dev, need,
-+						      &ctx->codec.jpeg.chroma_buf_dma,
-+						      DMA_FROM_DEVICE, GFP_KERNEL);
-+			if (!ctx->codec.jpeg.chroma_buf)
-+				return -ENOMEM;
-+			ctx->codec.jpeg.chroma_buf_size = need;
++			ret = cedrus_jpeg_alloc_chroma(ctx, need);
++			if (ret)
++				return ret;
 +		}
-+		dst_chroma_addr = ctx->codec.jpeg.chroma_buf_dma;
++		sgt = ctx->codec.jpeg.chroma_sgt;
++		flush_kernel_vmap_range(ctx->codec.jpeg.chroma_buf,
++					ctx->codec.jpeg.chroma_buf_size);
++		dma_sync_sgtable_for_device(dev->dev, sgt, DMA_FROM_DEVICE);
++		dst_chroma_addr = sg_dma_address(sgt->sgl);
  	}
  
  	ctx->codec.jpeg.subsampling = subsampling;
-@@ -465,8 +490,14 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -465,8 +519,14 @@ static int cedrus_jpeg_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	reg = src_buf_addr + vb2_plane_size(src_buf, 0) - 1;
  	cedrus_write(dev, VE_DEC_MPEG_VLD_END_ADDR, reg);
  
@@ -314,13 +355,14 @@ index 91929716f..d0e9a4053 100644
  
  	/* Enable appropriate interrupts and components. */
  	reg = VE_DEC_MPEG_CTRL_IRQ_MASK;
-@@ -504,10 +535,93 @@ static void cedrus_jpeg_trigger(struct cedrus_ctx *ctx)
+@@ -504,10 +564,95 @@ static void cedrus_jpeg_trigger(struct cedrus_ctx *ctx)
  	cedrus_write(dev, VE_DEC_MPEG_TRIGGER, reg);
  }
  
 +static int cedrus_jpeg_start(struct cedrus_ctx *ctx)
 +{
 +	ctx->codec.jpeg.chroma_buf = NULL;
++	ctx->codec.jpeg.chroma_sgt = NULL;
 +	ctx->codec.jpeg.chroma_buf_size = 0;
 +	ctx->codec.jpeg.chroma_411 = false;
 +
@@ -356,9 +398,10 @@ index 91929716f..d0e9a4053 100644
 +		return;
 +	out += (size_t)bpl * fmt->height;
 +
-+	dma_sync_single_for_cpu(ctx->dev->dev, ctx->codec.jpeg.chroma_buf_dma,
-+				ctx->codec.jpeg.chroma_buf_size,
-+				DMA_FROM_DEVICE);
++	dma_sync_sgtable_for_cpu(ctx->dev->dev, ctx->codec.jpeg.chroma_sgt,
++				 DMA_FROM_DEVICE);
++	invalidate_kernel_vmap_range(ctx->codec.jpeg.chroma_buf,
++				     ctx->codec.jpeg.chroma_buf_size);
 +	in = ctx->codec.jpeg.chroma_buf;
 +
 +	switch (fmt->pixelformat) {
