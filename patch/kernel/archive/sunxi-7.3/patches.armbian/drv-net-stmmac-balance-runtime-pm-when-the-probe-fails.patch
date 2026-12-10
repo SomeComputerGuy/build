@@ -1,0 +1,55 @@
+From 629dffe918d950cfc8da113b1e41b311e062cf42 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 28 Nov 2026 17:37:02 +0000
+Subject: [PATCH 3/6] net: stmmac: Balance runtime PM when the probe fails
+
+__stmmac_dvr_probe() takes a usage count and, unless the bus already
+did, enables runtime PM before it registers the MDIO bus, but its error
+path undoes neither. After a failed or deferred probe the device never
+runtime-suspends.
+
+Drop the usage count, and disable runtime PM if the probe enabled it.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Link: https://patch.msgid.link/20261128-sun8i-emac-mux-uaf-v5-3-0869f2ccdb8b@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/ethernet/stmicro/stmmac/stmmac_main.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -8438,6 +8438,7 @@ static int __stmmac_dvr_probe(struct device *device,
+ 			      struct stmmac_resources *res)
+ {
+ 	struct net_device *ndev = NULL;
++	bool rpm_enabled = false;
+ 	struct stmmac_priv *priv;
+ 	int i, ret = 0;
+ 	u8 rxq;
+@@ -8686,8 +8687,10 @@ static int __stmmac_dvr_probe(struct device *device,
+ 
+ 	pm_runtime_get_noresume(device);
+ 	pm_runtime_set_active(device);
+-	if (!pm_runtime_enabled(device))
++	if (!pm_runtime_enabled(device)) {
+ 		pm_runtime_enable(device);
++		rpm_enabled = true;
++	}
+ 
+ 	ret = stmmac_mdio_register(ndev);
+ 	if (ret < 0) {
+@@ -8741,6 +8744,9 @@ error_phy_setup:
+ error_pcs_setup:
+ 	stmmac_mdio_unregister(ndev);
+ error_mdio_register:
++	if (rpm_enabled)
++		pm_runtime_disable(device);
++	pm_runtime_put_noidle(device);
+ 	stmmac_napi_del(ndev);
+ error_hw_init:
+ 	destroy_workqueue(priv->wq);
+-- 
+2.55.0
