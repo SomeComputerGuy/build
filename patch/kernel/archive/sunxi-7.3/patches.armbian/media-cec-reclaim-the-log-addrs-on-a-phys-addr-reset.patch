@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 00:00:00 +0000
+Subject: [PATCH] media: cec: reclaim the log addrs on a phys addr reset
+
+If claiming the logical addresses fails (e.g. the sink is still
+switching inputs after an HPD bounce and NACKs the polls), the
+config thread unconfigures the adapter but keeps the phys addr.
+Setting the same phys addr again then returned early, so the
+adapter stayed unconfigured until the address changed. Re-claim
+the log addrs on a same-address reset when unconfigured, and ask
+for a reconfigure while a claim is still running.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/media/cec/core/cec-adap.c b/drivers/media/cec/core/cec-adap.c
+--- a/drivers/media/cec/core/cec-adap.c
++++ b/drivers/media/cec/core/cec-adap.c
+@@ -1732,8 +1732,16 @@
+ 	bool becomes_invalid = phys_addr == CEC_PHYS_ADDR_INVALID;
+ 	bool is_invalid = adap->phys_addr == CEC_PHYS_ADDR_INVALID;
+ 
+-	if (phys_addr == adap->phys_addr)
++	if (phys_addr == adap->phys_addr) {
++		if (!becomes_invalid && !adap->devnode.unregistered &&
++		    adap->log_addrs.num_log_addrs) {
++			if (adap->is_configuring)
++				adap->must_reconfigure = true;
++			else if (!adap->is_configured)
++				cec_claim_log_addrs(adap, block);
++		}
+ 		return;
++	}
+ 	if (!becomes_invalid && adap->devnode.unregistered)
+ 		return;
+ 

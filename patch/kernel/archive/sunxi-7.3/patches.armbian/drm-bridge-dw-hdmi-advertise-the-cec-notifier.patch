@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/bridge: dw-hdmi: advertise the CEC notifier
+
+The bridge connector registers a CEC notifier for a bridge in the
+chain that sets DRM_BRIDGE_OP_HDMI_CEC_NOTIFIER, using hdmi_cec_dev
+(dw-hdmi-qp and adv7511 do this for the CEC adapter flavour). dw-hdmi
+never sets it, so glue drivers on the bridge-connector path (sun4i)
+had to register a notifier by hand. Set both when CEC is present.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -3994,6 +3994,9 @@
+ 	}
+ 
+ 	if (!plat_data->disable_cec && (config0 & HDMI_CONFIG0_CEC)) {
++		hdmi->bridge.ops |= DRM_BRIDGE_OP_HDMI_CEC_NOTIFIER;
++		hdmi->bridge.hdmi_cec_dev = dev;
++
+ 		cec.hdmi = hdmi;
+ 		cec.ops = &dw_hdmi_cec_ops;
+ 		cec.irq = irq;

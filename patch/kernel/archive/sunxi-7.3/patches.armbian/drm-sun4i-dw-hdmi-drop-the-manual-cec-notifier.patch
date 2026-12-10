@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: drop the manual CEC notifier
+
+The bridge connector now registers the CEC notifier for the dw-hdmi
+bridge and propagates the phys addr on EDID reads, so the manual
+notifier in sun8i (registered ad-hoc since the bridge-connector
+switch, re-reading the EDID only from hpd_notify) is no longer
+needed. Drop it, its hpd_notify and the now-unused fields.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -16,8 +16,6 @@
+ #include <drm/drm_encoder.h>
+ #include <drm/drm_of.h>
+ 
+-#include <media/cec-notifier.h>
+-
+ #include <uapi/linux/media-bus-format.h>
+ 
+ #include "sun4i_crtc.h"
+@@ -50,41 +48,6 @@
+ 				 &hdmi->bridge, flags);
+ }
+ 
+-static void sun8i_hdmi_enc_detach(struct drm_bridge *bridge)
+-{
+-	struct sun8i_dw_hdmi *hdmi = bridge_to_sun8i_dw_hdmi(bridge);
+-
+-	cec_notifier_conn_unregister(hdmi->cec_notifier);
+-	hdmi->cec_notifier = NULL;
+-}
+-
+-static void sun8i_hdmi_enc_hpd_notify(struct drm_bridge *bridge,
+-				      struct drm_connector *connector,
+-				      enum drm_connector_status status)
+-{
+-	struct sun8i_dw_hdmi *hdmi = bridge_to_sun8i_dw_hdmi(bridge);
+-
+-	if (!hdmi->cec_notifier)
+-		return;
+-
+-	if (status == connector_status_connected) {
+-		const struct drm_edid *drm_edid;
+-		const struct edid *edid;
+-
+-		drm_edid = drm_bridge_edid_read(hdmi->next_bridge,
+-						hdmi->connector);
+-		if (!drm_edid)
+-			return;
+-
+-		edid = drm_edid_raw(drm_edid);
+-		cec_notifier_set_phys_addr_from_edid(hdmi->cec_notifier,
+-						     edid);
+-		drm_edid_free(drm_edid);
+-	} else {
+-		cec_notifier_phys_addr_invalidate(hdmi->cec_notifier);
+-	}
+-}
+-
+ static int sun8i_hdmi_enc_atomic_check(struct drm_bridge *bridge,
+ 				       struct drm_bridge_state *bridge_state,
+ 				       struct drm_crtc_state *crtc_state,
+@@ -197,8 +160,6 @@
+ 
+ static const struct drm_bridge_funcs sun8i_hdmi_enc_bridge_funcs = {
+ 	.attach = sun8i_hdmi_enc_attach,
+-	.detach = sun8i_hdmi_enc_detach,
+-	.hpd_notify = sun8i_hdmi_enc_hpd_notify,
+ 	.atomic_check = sun8i_hdmi_enc_atomic_check,
+ 	.atomic_get_input_bus_fmts = sun8i_hdmi_enc_get_input_bus_fmts,
+ 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+@@ -336,7 +297,6 @@
+ {
+ 	struct platform_device *pdev = to_platform_device(dev);
+ 	struct dw_hdmi_plat_data *plat_data;
+-	struct cec_connector_info conn_info;
+ 	struct drm_connector *connector;
+ 	struct drm_device *drm = data;
+ 	struct device_node *phy_node, *remote;
+@@ -488,7 +448,6 @@
+ 		goto err_deinit_phy;
+ 	}
+ 
+-	hdmi->connector = connector;
+ 	drm_connector_attach_encoder(connector, encoder);
+ 
+ 	/*
+@@ -522,15 +481,6 @@
+ 			drm_connector_attach_colorspace_property(connector);
+ 	}
+ 
+-	cec_fill_conn_info_from_drm(&conn_info, connector);
+-
+-	hdmi->cec_notifier = cec_notifier_conn_register(&pdev->dev, NULL,
+-							&conn_info);
+-	if (!hdmi->cec_notifier) {
+-		ret = -ENOMEM;
+-		goto err_deinit_phy;
+-	}
+-
+ 	return 0;
+ 
+ err_deinit_phy:
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+@@ -183,9 +183,7 @@
+ };
+ 
+ struct sun8i_dw_hdmi {
+-	struct cec_notifier		*cec_notifier;
+ 	struct clk			*clk_tmds;
+-	struct drm_connector		*connector;
+ 	struct device			*dev;
+ 	struct drm_bridge		bridge;
+ 	struct dw_hdmi			*hdmi;
