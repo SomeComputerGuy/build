@@ -9,16 +9,19 @@ is refused until reboot.
 
 Clear the flag when a failed power-up has powered the chip down, stop
 the download work first, return the failure from start_marlin(), and
-try the Bluetooth restart and the WLAN probe a second time.
+try the Bluetooth restart and the WLAN probe a second time. Test the
+flag under the power lock in marlin_set_power(), so a caller that
+arrives while a power-up is still running waits for it and sees the
+cleared flag.
 
 Upstream: to be submitted to https://github.com/armbian/uwe5622
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  tty-sdio/rfkill.c             |  2 ++
- unisocwcn/platform/wcn_boot.c |  5 ++++-
+ unisocwcn/platform/wcn_boot.c | 15 ++++++++++-----
  unisocwifi/wl_core.c          | 11 ++++++++---
- 3 files changed, 14 insertions(+), 4 deletions(-)
+ 3 files changed, 20 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c b/drivers/net/wireless/uwe5622/tty-sdio/rfkill.c
 index 111111111111..222222222222 100644
@@ -37,7 +40,20 @@ diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/driver
 index 111111111111..222222222222 100644
 --- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
 +++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
-@@ -3835,6 +3835,7 @@ static int marlin_set_power(int subsys, int val)
+@@ -3584,6 +3584,12 @@ static int marlin_set_power(int subsys, int val)
+ 	WCN_DEBUG("mutex_lock\n");
+ 	mutex_lock(&marlin_dev->power_lock);
+ 
++	if (val && sprdwcn_bus_get_carddump_status() != 0) {
++		WCN_ERR("%s SDIO card dump\n", __func__);
++		mutex_unlock(&marlin_dev->power_lock);
++		return -1;
++	}
++
+ 	if (marlin_dev->wait_ge2) {
+ 		first_call_flag++;
+ 		if (first_call_flag == 1) {
+@@ -3835,6 +3841,7 @@ static int marlin_set_power(int subsys, int val)
  	return 0;
  
  out:
@@ -45,7 +61,7 @@ index 111111111111..222222222222 100644
  	sprdwcn_bus_runtime_put();
  #ifdef CONFIG_MEM_PD
  	mem_pd_poweroff_deinit();
-@@ -3845,6 +3846,7 @@ out:
+@@ -3845,6 +3852,7 @@ out:
  	marlin_analog_power_enable(false);
  	chip_reset_release(0);
  	marlin_dev->power_state = 0;
@@ -53,7 +69,18 @@ index 111111111111..222222222222 100644
  	WCN_DEBUG("mutex_unlock\n");
  	mutex_unlock(&marlin_dev->power_lock);
  
-@@ -4038,7 +4040,8 @@ int start_marlin(u32 subsys)
+@@ -4019,10 +4027,6 @@ int start_marlin(u32 subsys)
+ 	return 0;
+ #else
+ 	WCN_INFO("%s [%s]\n", __func__, strno(subsys));
+-	if (sprdwcn_bus_get_carddump_status() != 0) {
+-		WCN_ERR("%s SDIO card dump\n", __func__);
+-		return -1;
+-	}
+ 
+ 	if (get_loopcheck_status()) {
+ 		WCN_ERR("%s loopcheck status is fail\n", __func__);
+@@ -4038,7 +4042,8 @@ int start_marlin(u32 subsys)
  			/* not need write cali */
  			marlin_dev->wifi_need_download_ini_flag = 2;
  	}
@@ -92,4 +119,3 @@ index 111111111111..222222222222 100644
  
 -- 
 Armbian
-
