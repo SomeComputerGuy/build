@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 10 Nov 2026 05:00:27 +0000
+Subject: [PATCH] drm/panfrost: Name the BOs around an unhandled page fault
+
+An unhandled GPU page fault reports only the VA, which does not tell
+an overrun of a BO from a stale or garbage pointer. Also print the BO
+that contains the address, or else its nearest neighbours: VA range,
+distance, heap/noexec and the userspace label (escaped, at most 128
+bytes). For an OpenCL image read on a Mali-G31 it showed the texture
+unit reading past the end of a 96-bit-per-texel texture.
+
+Heap growth faults that are handled print nothing new. A heap fault
+that fails to map is unhandled and prints its BO as inside.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 129 +++++++++++++++++++++---
+ 1 file changed, 114 insertions(+), 15 deletions(-)
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index faa62643c..0a128d0e9 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -552,6 +552,20 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
+ 	.tlb_flush_walk = mmu_tlb_flush_walk,
+ };
+ 
++/* Look up the mmu holding an AS number. Called with as_lock held. */
++static struct panfrost_mmu *
++panfrost_mmu_from_as_locked(struct panfrost_device *pfdev, int as)
++{
++	struct panfrost_mmu *mmu;
++
++	list_for_each_entry(mmu, &pfdev->as_lru_list, list) {
++		if (as == mmu->as)
++			return mmu;
++	}
++
++	return NULL;
++}
++
+ static struct panfrost_gem_mapping *
+ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
+ {
+@@ -561,36 +575,119 @@ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
+ 	struct panfrost_mmu *mmu;
+ 
+ 	spin_lock(&pfdev->as_lock);
+-	list_for_each_entry(mmu, &pfdev->as_lru_list, list) {
+-		if (as == mmu->as)
+-			goto found_mmu;
++	mmu = panfrost_mmu_from_as_locked(pfdev, as);
++	if (mmu) {
+-	}
+-	goto out;
+-
+-found_mmu:
+-
+-	spin_lock(&mmu->mm_lock);
++		spin_lock(&mmu->mm_lock);
+ 
+-	drm_mm_for_each_node(node, &mmu->mm) {
+-		if (offset >= node->start &&
+-		    offset < (node->start + node->size)) {
+-			mapping = drm_mm_node_to_panfrost_mapping(node);
++		drm_mm_for_each_node(node, &mmu->mm) {
++			if (offset >= node->start &&
++			    offset < (node->start + node->size)) {
++				mapping = drm_mm_node_to_panfrost_mapping(node);
+ 
+-			/* The last reference to a mapping is dropped before
+-			 * panfrost_gem_teardown_mapping() takes its node out
+-			 * of the address space: don't revive one that is
+-			 * being freed.
+-			 */
+-			if (!kref_get_unless_zero(&mapping->refcount))
+-				mapping = NULL;
+-			break;
+-		}
+-	}
+-
++				/* The last reference to a mapping is dropped before
++				 * panfrost_gem_teardown_mapping() takes its node out
++				 * of the address space: don't revive one that is
++				 * being freed.
++				 */
++				if (!kref_get_unless_zero(&mapping->refcount))
++					mapping = NULL;
++				break;
++			}
++		}
++
+-	spin_unlock(&mmu->mm_lock);
+-out:
++		spin_unlock(&mmu->mm_lock);
++	}
+ 	spin_unlock(&pfdev->as_lock);
+ 	return mapping;
+ }
++
++#define PANFROST_FAULT_LABEL_LEN 128
++static void panfrost_mmu_print_fault_bo(struct panfrost_device *pfdev,
++					struct panfrost_gem_mapping *m,
++					u64 addr, const char *where)
++{
++	struct panfrost_gem_object *bo = m->obj;
++	u64 start = m->mmnode.start << PAGE_SHIFT;
++	u64 end = (m->mmnode.start + m->mmnode.size) << PAGE_SHIFT;
++	u64 dist = addr < start ? start - addr : addr >= end ? addr - end : addr - start;
++	const char *label;
++
++	mutex_lock(&bo->label.lock);
++	label = bo->label.str ? bo->label.str : "";
++	dev_err(pfdev->base.dev,
++		"fault bo: %s: VA [0x%llx-0x%llx), fault at %s0x%llx%s%s, label \"%*pE\"\n",
++		where, start, end,
++		addr < start ? "start-" : addr >= end ? "end+" : "start+", dist,
++		bo->is_heap ? ", heap" : "", bo->noexec ? ", noexec" : "",
++		(int)strnlen(label, PANFROST_FAULT_LABEL_LEN), label);
++	mutex_unlock(&bo->label.lock);
++}
++
++static void panfrost_mmu_report_fault_bos(struct panfrost_device *pfdev,
++					  int as, u64 addr)
++{
++	struct panfrost_gem_mapping *below = NULL, *above = NULL;
++	struct drm_mm_node *node, *below_node = NULL, *above_node = NULL;
++	u64 offset = addr >> PAGE_SHIFT;
++	struct panfrost_mmu *mmu;
++	bool inside = false, any = false;
++
++	spin_lock(&pfdev->as_lock);
++	mmu = panfrost_mmu_from_as_locked(pfdev, as);
++	if (!mmu) {
++		spin_unlock(&pfdev->as_lock);
++		dev_err(pfdev->base.dev, "fault bo: no context holds AS%d\n", as);
++		return;
++	}
++
++	spin_lock(&mmu->mm_lock);
++	drm_mm_for_each_node(node, &mmu->mm) {
++		any = true;
++		if (node->start > offset) {
++			above_node = node;
++			break;
++		}
++		below_node = node;
++		}
++	/* Take the references here, stepping outwards past mappings
++	 * that are being freed, so the neighbours printed are live.
++	 */
++	while (below_node) {
++		below = drm_mm_node_to_panfrost_mapping(below_node);
++		if (kref_get_unless_zero(&below->refcount))
++			break;
++		below = NULL;
++		if (below_node->node_list.prev == drm_mm_nodes(&mmu->mm))
++			break;
++		below_node = list_prev_entry(below_node, node_list);
++	}
++	if (below)
++		inside = offset < below->mmnode.start + below->mmnode.size;
++	if (!inside) {
++		while (above_node) {
++			above = drm_mm_node_to_panfrost_mapping(above_node);
++			if (kref_get_unless_zero(&above->refcount))
++				break;
++			above = NULL;
++			if (above_node->node_list.next == drm_mm_nodes(&mmu->mm))
++				break;
++			above_node = list_next_entry(above_node, node_list);
++		}
++	}
++	spin_unlock(&mmu->mm_lock);
++	spin_unlock(&pfdev->as_lock);
++
++	if (!any)
++		dev_err(pfdev->base.dev, "fault bo: AS%d has no BO\n", as);
++	if (below) {
++		panfrost_mmu_print_fault_bo(pfdev, below, addr,
++					    inside ? "inside" : "below");
++		panfrost_gem_mapping_put(below);
++	}
++	if (above) {
++		panfrost_mmu_print_fault_bo(pfdev, above, addr, "above");
++		panfrost_gem_mapping_put(above);
++	}
++}
+ 
+ #define NUM_FAULT_PAGES (SZ_2M / PAGE_SIZE)
+@@ -927,7 +1025,6 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+ 				exception_type, panfrost_exception_name(exception_type),
+ 				access_type, access_type_name(pfdev, fault_status),
+ 				source_id);
+-
+ 			spin_lock(&pfdev->as_lock);
+ 			/* Ignore MMU interrupts on this AS until it's been
+ 			 * re-enabled.
+@@ -937,6 +1034,8 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+ 			/* Disable the MMU to kill jobs on this AS. */
+ 			panfrost_mmu_disable(pfdev, as);
+ 			spin_unlock(&pfdev->as_lock);
++
++			panfrost_mmu_report_fault_bos(pfdev, as, addr);
+ 		}
+ 
+ 		status &= ~mask;
+-- 
+Armbian
+
