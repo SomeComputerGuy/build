@@ -1,68 +1,49 @@
-From 8b5fb8fddd82f10d2a95fefa26b4ccd1af0d9bfc Mon Sep 17 00:00:00 2001
+From baa29f8c40cdf7c769f0bb2ee53d0e9e182a85ed Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Tue, 10 Nov 2026 05:00:19 +0000
-Subject: [PATCH 13/17] drm/panfrost: Wait for the soft-stopped slots with the
- live slot status
+Date: Thu, 10 Dec 2026 09:33:28 +0000
+Subject: [PATCH] drm/panfrost: Wait for the soft-stopped slots with the live
+ slot status
 
-panfrost_reset() soft-stops the slots and waits for them to go idle by
-polling JOB_INT_JS_STATE. That register is a snapshot of the slot states
-taken when JOB_INT_CLEAR was last written (Arm driver: "status==active
-and _next == busy snapshot from last JOB_IRQ_CLEAR"). For a job started
-into an idle slot, the usual case for an OpenCL queue that submits one
-kernel at a time, it shows the slot idle and the wait ends at once.
-
+panfrost_reset() waits for the soft-stopped slots by polling
+JOB_INT_JS_STATE, a snapshot taken at the last JOB_INT_CLEAR write. A
+job started into an idle slot shows as idle, and the wait ends at once.
 The GPU reset hides this. With a job resumed instead of reset, its
-resubmission was removed from pfdev->jobs[] and
-resubmitted while its first run was still stopping. When the first run
-reported DONE, the handler signalled the resubmission's fence, the job
-manager started the resubmission from _NEXT, and its completion found no
-job on the slot (Mali-G31, OpenCL CTS Integer Ops):
+resubmission ran while the first run was still stopping (Mali-G31,
+OpenCL CTS Integer Ops):
 
   Unable to handle kernel NULL pointer dereference at virtual address 00000000000000f8
   pc : panfrost_dequeue_job+0x2c/0xd8 [panfrost]
-  lr : panfrost_jm_handle_irqs+0x268/0x570 [panfrost]
 
-Wait until no JS_STATUS register reads ACTIVE instead, so that the
-pending DONE or STOPPED interrupt is handled before the queues are
-touched. Also make panfrost_dequeue_job() return NULL for a slot without
-a job: every caller copes with it, so a stray event is a WARN, not an
-Oops.
+Wait until no JS_STATUS reads ACTIVE, and make panfrost_dequeue_job()
+return NULL for an empty slot (a WARN, not an Oops).
 
 Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 48 +++++++++++++------------
- 1 file changed, 26 insertions(+), 22 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 34 ++++++++++---------------
+ 1 file changed, 13 insertions(+), 21 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index b0a5a18..a318fd9 100644
+index 6e037b56a..65681a1ce 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -171,7 +171,11 @@ panfrost_dequeue_job(struct panfrost_device *pfdev, int slot)
+@@ -173,7 +173,8 @@ panfrost_dequeue_job(struct panfrost_device *pfdev, int slot)
  {
  	struct panfrost_job *job = pfdev->jobs[slot][0];
  
 -	WARN_ON(!job);
-+	/* An event for a slot we have no job on. Not fatal, as every caller
-+	 * copes with a NULL job; a WARN, not an Oops.
-+	 */
 +	if (WARN_ON(!job))
 +		return NULL;
  
  	if (job->is_profiled && job->engine_usage) {
  		job->engine_usage->elapsed_ns[slot] +=
-@@ -648,25 +652,23 @@ static void panfrost_jm_handle_irqs(struct panfrost_device *pfdev)
+@@ -648,25 +649,18 @@ static void panfrost_jm_handle_irqs(struct panfrost_device *pfdev)
  	}
  }
  
 -static u32 panfrost_active_slots(struct panfrost_device *pfdev,
 -				 u32 *js_state_mask, u32 js_state)
-+/* A slot is busy as long as its status register reads ACTIVE. This has to
-+ * be the live JS_STATUS: JOB_INT_JS_STATE is a snapshot taken when
-+ * JOB_INT_CLEAR was last written, so for a job that was started into an idle
-+ * slot it still shows the slot idle, and a wait on it ends before the
-+ * soft-stop has done anything.
-+ */
++/* JOB_INT_JS_STATE is a snapshot: it can show a busy slot as idle. */
 +static bool panfrost_slots_idle(struct panfrost_device *pfdev)
  {
 -	u32 rawstat;
@@ -90,7 +71,7 @@ index b0a5a18..a318fd9 100644
  }
  
  static void
-@@ -674,9 +676,8 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -674,9 +668,8 @@ panfrost_reset(struct panfrost_device *pfdev,
  	       struct drm_sched_job *bad)
  {
  	struct panfrost_job *evicted[NUM_JOB_SLOTS] = {};
@@ -101,19 +82,13 @@ index b0a5a18..a318fd9 100644
  	int ret;
  
  	if (!atomic_read(&pfdev->reset.pending))
-@@ -732,10 +733,13 @@ panfrost_reset(struct panfrost_device *pfdev,
- 	}
+@@ -726,9 +719,8 @@ panfrost_reset(struct panfrost_device *pfdev,
  	spin_unlock(&pfdev->js->job_lock);
  
--	/* Wait at most 10ms for soft-stops to complete */
+ 	/* Wait at most 10ms for soft-stops to complete */
 -	ret = readl_poll_timeout(pfdev->iomem + JOB_INT_JS_STATE, js_state,
 -				 !panfrost_active_slots(pfdev, &js_state_mask, js_state),
 -				 10, 10000);
-+	/* Wait at most 10ms for soft-stops to complete. Every slot must have
-+	 * gone idle before we touch the queues: a job that is still stopping
-+	 * (or finishing) raises its interrupt later, when its entry in
-+	 * pfdev->jobs[] is gone or belongs to its own resubmission.
-+	 */
 +	ret = read_poll_timeout(panfrost_slots_idle, idle, idle, 10, 10000,
 +				false, pfdev);
  
