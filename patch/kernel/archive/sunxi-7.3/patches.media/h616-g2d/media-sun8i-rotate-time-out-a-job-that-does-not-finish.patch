@@ -9,9 +9,10 @@ out in STREAMOFF and in release, and the process cannot be killed. On
 the Orange Pi Zero2 (H616 G2D) a 128x64 NV16 frame does that.
 
 Add a 2 s watchdog, as cedrus has: reset the core, return both buffers
-with an error and finish the job. Cancel the watchdog first in the IRQ
-and in remove, as cedrus does, so a late IRQ cannot consume the next
-job and remove cannot leave delayed work armed on freed memory.
+with an error and finish the job. Cancel the watchdog in remove. In
+the IRQ check the finish flag first, so a spurious interrupt cannot
+disarm the watchdog; if cancelling fails, the watchdog already
+finished the job, so clear the flag and return IRQ_HANDLED.
 
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
@@ -101,21 +102,38 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static irqreturn_t rotate_irq(int irq, void *data)
  {
  	struct vb2_v4l2_buffer *buffer;
-@@ -154,6 +191,13 @@ static irqreturn_t rotate_irq(int irq, void *data)
+@@ -154,16 +191,26 @@ static irqreturn_t rotate_irq(int irq, void *data)
  	struct rotate_ctx *ctx;
  	unsigned int val;
  
++	val = rotate_read(dev, ROTATE_INT);
++	if (!(val & ROTATE_INT_FINISH_IRQ))
++		return IRQ_NONE;
++
 +	/*
 +	 * If cancel_delayed_work returns false it means watchdog already
 +	 * executed and finished the job.
 +	 */
-+	if (!cancel_delayed_work(&dev->watchdog_work))
++	if (!cancel_delayed_work(&dev->watchdog_work)) {
++		/* clear flag and disable irq */
++		rotate_write(dev, ROTATE_INT, ROTATE_INT_FINISH_IRQ);
 +		return IRQ_HANDLED;
++	}
 +
  	ctx = v4l2_m2m_get_curr_priv(dev->m2m_dev);
  	if (!ctx) {
  		v4l2_err(&dev->v4l2_dev,
-@@ -779,6 +823,8 @@ static int rotate_probe(struct platform_device *pdev)
+ 			 "Instance released before the end of transaction\n");
+ 		return IRQ_NONE;
+ 	}
+-
+-	val = rotate_read(dev, ROTATE_INT);
+-	if (!(val & ROTATE_INT_FINISH_IRQ))
+-		return IRQ_NONE;
+ 
+ 	/* clear flag and disable irq */
+ 	rotate_write(dev, ROTATE_INT, ROTATE_INT_FINISH_IRQ);
+@@ -779,6 +826,8 @@ static int rotate_probe(struct platform_device *pdev)
  	if (!dev->variant)
  		return -EINVAL;
  
@@ -124,7 +142,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	irq = platform_get_irq(pdev, 0);
  	if (irq <= 0)
  		return irq;
-@@ -882,6 +928,7 @@ static void rotate_remove(struct platform_device *pdev)
+@@ -882,6 +931,7 @@ static void rotate_remove(struct platform_device *pdev)
  {
  	struct rotate_dev *dev = platform_get_drvdata(pdev);
  
@@ -132,7 +150,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	v4l2_m2m_release(dev->m2m_dev);
  	video_unregister_device(&dev->vfd);
  	v4l2_device_unregister(&dev->v4l2_dev);
-@@ -922,12 +969,7 @@ static int rotate_runtime_resume(struct device *device)
+@@ -922,12 +972,7 @@ static int rotate_runtime_resume(struct device *device)
  		goto err_mbus_clk;
  	}
  
