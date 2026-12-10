@@ -8,6 +8,9 @@ allocation. vc_deallocate() does not cancel the work. A SAK that is
 still queued at deallocation has its work item initialised again at
 re-allocation, while it is on the workqueue list.
 
+Sashiko's review of "vt: allocate the screen buffers with kvzalloc()"
+found this bug.
+
 SAK is only queued for the foreground console. Switch console,
 VT_DISALLOCATE the old console and allocate it again while the SAK
 is queued to reach this.
@@ -23,10 +26,10 @@ Initialise every SAK_work in con_init() and nowhere else. Remove
 both per-allocation INIT_WORK() sites. A follow-up patch cancels a
 pending SAK in vc_deallocate().
 
-Fixes: c2c88f109eeb ("[PATCH] Initialise SAK member for each virtual
-	console to prevent oops")
+Fixes: c2c88f109eeb ("[PATCH] Initialise SAK member for each virtual console to prevent oops")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+This patch was developed with Claude (Anthropic) as a coding assistant.
 Tested on Orange Pi Zero 2 (c155, 7.3.7): VT-SAK 20/20 sleepers
 killed, VT-RACE 200/200 dealloc+realloc cycles, no bad dmesg lines.
 Lore dup search (SAK_work, vc_SAK, INIT_WORK): no duplicate.
