@@ -7,27 +7,13 @@ A picture width of 0, which is also the initial value of the control,
 or a CTB size above 64 makes the slice setup divide by 0. Fail the job,
 also for a height of 0. A CTB size below 16 is not legal H.265.
 
-The MV column buffer was sized from the first slice's CTB size; a later
-SPS with a smaller CTB on the same buffers needs a bigger one. Size it
-for the current CTB size on each job.
-
 Fixes: d92a4a27d983 ("media: cedrus: hevc: Add support for multiple slices")
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-index 0f48f10..914963b
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-@@ -429,6 +429,7 @@
- 	u32 output_pic_list_index;
- 	u32 pic_order_cnt[2];
- 	size_t slice_bytes;
-+	size_t mv_col_buf_need;
- 	u8 padding;
- 	u32 bits;
- 	int count;
-@@ -458,21 +459,36 @@
+@@ -458,6 +458,11 @@
  	log2_max_luma_coding_block_size =
  		sps->log2_min_luma_coding_block_size_minus3 + 3 +
  		sps->log2_diff_max_min_luma_coding_block_size;
@@ -39,33 +25,3 @@ index 0f48f10..914963b
  	ctb_size_luma = 1UL << log2_max_luma_coding_block_size;
  	width_in_ctb_luma =
  		DIV_ROUND_UP(sps->pic_width_in_luma_samples, ctb_size_luma);
- 
- 	/* MV column buffer size and allocation. */
--	if (!cedrus_buf->codec.h265.mv_col_buf_size) {
-+	mv_col_buf_need =
-+		DIV_ROUND_UP(ctx->src_fmt.width, ctb_size_luma) *
-+		DIV_ROUND_UP(ctx->src_fmt.height, ctb_size_luma) *
-+		CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
-+	if ((size_t)cedrus_buf->codec.h265.mv_col_buf_size < mv_col_buf_need) {
-+		if (cedrus_buf->codec.h265.mv_col_buf_size > 0) {
-+			dma_free_attrs(dev->dev,
-+				       cedrus_buf->codec.h265.mv_col_buf_size,
-+				       cedrus_buf->codec.h265.mv_col_buf,
-+				       cedrus_buf->codec.h265.mv_col_buf_dma,
-+				       DMA_ATTR_NO_KERNEL_MAPPING);
-+			cedrus_buf->codec.h265.mv_col_buf_size = 0;
-+		}
-+
- 		/*
- 		 * Each CTB requires a MV col buffer with a specific unit size.
- 		 * Since the address is given with missing lsb bits, 1 KiB is
- 		 * added to each buffer to ensure proper alignment.
- 		 */
--		cedrus_buf->codec.h265.mv_col_buf_size =
--			DIV_ROUND_UP(ctx->src_fmt.width, ctb_size_luma) *
--			DIV_ROUND_UP(ctx->src_fmt.height, ctb_size_luma) *
--			CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
-+		cedrus_buf->codec.h265.mv_col_buf_size = mv_col_buf_need;
- 
- 		/* Buffer is never accessed by CPU, so we can skip kernel mapping. */
- 		cedrus_buf->codec.h265.mv_col_buf =

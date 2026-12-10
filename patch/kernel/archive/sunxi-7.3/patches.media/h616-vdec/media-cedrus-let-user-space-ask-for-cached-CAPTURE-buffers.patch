@@ -10,12 +10,17 @@ cached memory.
 Set allow_cache_hints on the CAPTURE queue so that user space can ask
 for V4L2_MEMORY_FLAG_NON_COHERENT buffers. Coherent stays the default.
 Ask for zeroed memory: behind an IOMMU, non-coherent memory is not.
+Opting into NON_COHERENT costs a cache clean at QBUF and an invalidate
+at DONE, unless NO_CACHE_CLEAN/NO_CACHE_INVALIDATE are set.
 
 vb2 invalidates the CPU cache when such a buffer is done, so write back
 what the driver itself wrote (monochrome H.264 chroma, JPEG
-post-process). Imported DMABUF buffers get the same write-back: vb2
-does not sync them and their memory may be cached. The JPEG step runs
-in the interrupt handler, so map every buffer when it is queued.
+post-process): flush the kernel mapping and sync for the device on
+MMAP buffers, and bracket the write with dma_buf_begin/end_cpu_access
+on imported DMABUF buffers, which vb2 does not sync. The H.264 fill
+maps the buffer in setup and fails the job if it cannot; JPEG buffers
+are mapped at queue time because the post-process cannot fail the job.
+It runs in the IRQ thread, which may sleep in the DMABUF calls.
 
 The write-back needs a bidirectional queue. DMABUF CAPTURE buffers are
 now mapped read/write in the IOMMU.
@@ -33,14 +38,55 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  enum cedrus_h264_sram_off {
  	CEDRUS_SRAM_H264_PRED_WEIGHT_TABLE	= 0x000,
-@@ -560,6 +561,7 @@ static void cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
- 		return;
+@@ -545,8 +546,8 @@
+  * reconstruct. Output them with the value which H.264 gives the chroma of
+  * a 4:0:0 picture, 1 << (BitDepthC - 1).
+  */
+-static void cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
+-					 struct cedrus_run *run)
++static int cedrus_h264_fill_mono_chroma(struct cedrus_ctx *ctx,
++					struct cedrus_run *run)
+ {
+ 	struct vb2_buffer *buf = &run->dst->vb2_buf;
+ 	size_t luma = (size_t)ctx->dst_fmt.bytesperline * ctx->dst_fmt.height;
+@@ -554,12 +555,23 @@
+ 	size_t end = ctx->dst_fmt.sizeimage -
+ 		     cedrus_dst_tiled_behind_size(ctx, &ctx->dst_fmt);
+ 	size_t size = vb2_plane_size(buf, 0);
+-	u8 *vaddr = vb2_plane_vaddr(buf, 0);
++	u8 *vaddr;
++	int ret;
+ 
+-	if (!vaddr || size <= luma)
+-		return;
++	if (size <= luma)
++		return 0;
++
++	vaddr = vb2_plane_vaddr(buf, 0);
++	if (!vaddr)
++		return -ENOMEM;
++
++	ret = cedrus_dst_buf_cpu_begin(buf);
++	if (ret)
++		return ret;
  
  	memset(vaddr + luma, 0x80, min(end, size) - luma);
-+	cedrus_dst_buf_written(ctx, buf, luma, min(end, size) - luma);
++
++	return cedrus_dst_buf_cpu_end(ctx, buf, luma, min(end, size) - luma);
  }
  
  /*
+@@ -585,7 +597,9 @@
+ 			return -EINVAL;
+ 		cedrus_h264_afbc_format_set(ctx);
+ 	} else if (!run->h264.sps->chroma_format_idc) {
+-		cedrus_h264_fill_mono_chroma(ctx, run);
++		ret = cedrus_h264_fill_mono_chroma(ctx, run);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	cedrus_engine_enable(ctx);
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_jpeg.c
 @@ -14,6 +14,7 @@
@@ -51,31 +97,56 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  /*
   * The JPEG decoder runs in the MPEG engine. It holds one luma and one chroma
-@@ -620,6 +621,9 @@ static void cedrus_jpeg_post_process(struct cedrus_ctx *ctx)
+@@ -566,6 +567,7 @@
+ 	u8 *out, *cb, *cr;
+ 	const u8 *in;
+ 	unsigned int x, y, step;
++	int ret;
+ 
+ 	if (!ctx->codec.jpeg.chroma_411)
+ 		return;
+@@ -604,6 +606,10 @@
+ 		break;
+ 	}
+ 
++	ret = cedrus_dst_buf_cpu_begin(&dst->vb2_buf);
++	if (ret)
++		return;
++
+ 	for (y = 0; y < ch; y++) {
+ 		const u8 *r0 = in + (size_t)bpl * 2 * y;
+ 		const u8 *r1 = 2 * y + 1 < h ? r0 + bpl : r0;
+@@ -616,6 +622,9 @@
  			cr[o + x * step] = (r0[k + 1] + r1[k + 1] + 1) >> 1;
  		}
  	}
 +
-+	cedrus_dst_buf_written(ctx, &dst->vb2_buf, (size_t)bpl * fmt->height,
++	cedrus_dst_buf_cpu_end(ctx, &dst->vb2_buf, (size_t)bpl * fmt->height,
 +			       (size_t)bpl * fmt->height / 2);
  }
  
  struct cedrus_dec_ops cedrus_dec_ops_jpeg = {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,9 @@
   * Marek Szyprowski, <m.szyprowski@samsung.com>
   */
  
++#include <linux/dma-buf.h>
 +#include <linux/dma-mapping.h>
++#include <linux/highmem.h>
  #include <linux/mm.h>
  #include <linux/pm_runtime.h>
  
-@@ -1159,6 +1160,11 @@ static int cedrus_buf_prepare(struct vb2_buffer *vb)
+@@ -1159,6 +1162,15 @@
  		/* The layout the picture has in this buffer. */
  		vb2_to_cedrus_buffer(vb)->fmt = *pix_fmt;
  
-+		/* Map now: the JPEG post-process step runs in the interrupt handler. */
++		/*
++		 * Map JPEG buffers now: cedrus_jpeg_post_process() runs in
++		 * the IRQ thread and cannot fail the job, so fail here.
++		 * H.264 mono buffers are mapped by the fill in setup.
++		 */
 +		if (ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG &&
 +		    !vb2_plane_vaddr(vb, 0))
 +			return -ENOMEM;
@@ -83,7 +154,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  		if (ctx->current_codec && ctx->current_codec->extra_cap_size)
  			payload -= ctx->current_codec->extra_cap_size(ctx,
  								     pix_fmt);
-@@ -1307,7 +1313,33 @@ int cedrus_queue_init(void *priv, struct vb2_queue *src_vq,
+@@ -1307,7 +1319,64 @@
  	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
  	dst_vq->lock = &ctx->dev->dev_mutex;
  	dst_vq->dev = ctx->dev->dev;
@@ -97,34 +168,79 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	return vb2_queue_init(dst_vq);
  }
 +
-+/* Write back what the driver wrote to a cached or imported CAPTURE buffer. */
-+void cedrus_dst_buf_written(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
-+			    size_t offset, size_t size)
++/* Bracket a driver CPU write to an imported CAPTURE buffer. */
++int cedrus_dst_buf_cpu_begin(struct vb2_buffer *vb)
++{
++	struct dma_buf *dbuf;
++
++	if (vb->memory != VB2_MEMORY_DMABUF)
++		return 0;
++
++	dbuf = vb->planes[0].dbuf;
++	if (!dbuf)
++		return -EINVAL;
++
++	return dma_buf_begin_cpu_access(dbuf, DMA_TO_DEVICE);
++}
++
++int cedrus_dst_buf_cpu_end(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
++			   size_t offset, size_t size)
 +{
 +	dma_addr_t addr;
++	void *vaddr;
 +
-+	if (!vb->vb2_queue->non_coherent_mem && vb->memory != VB2_MEMORY_DMABUF)
-+		return;
++	if (vb->memory == VB2_MEMORY_DMABUF) {
++		struct dma_buf *dbuf = vb->planes[0].dbuf;
++
++		if (!dbuf)
++			return -EINVAL;
++
++		return dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
++	}
++
++	if (!vb->vb2_queue->non_coherent_mem)
++		return 0;
++
++	vaddr = vb2_plane_vaddr(vb, 0);
++	if (vaddr)
++		flush_kernel_vmap_range(vaddr + offset, size);
 +
 +	addr = vb2_dma_contig_plane_dma_addr(vb, 0) + offset;
 +
 +	/* The pages of the buffer are not contiguous. */
 +	while (size) {
-+		size_t len = min_t(size_t, size, PAGE_SIZE - offset_in_page(addr));
++		size_t len = min_t(size_t, size,
++				   PAGE_SIZE - offset_in_page(addr));
 +
 +		dma_sync_single_for_device(ctx->dev->dev, addr, len,
 +					   DMA_BIDIRECTIONAL);
 +		addr += len;
 +		size -= len;
 +	}
++
++	return 0;
 +}
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.h
-@@ -49,4 +49,7 @@ void cedrus_buf_request_complete(struct vb2_buffer *vb);
+@@ -49,4 +49,8 @@
  int cedrus_start_streaming(struct vb2_queue *vq, unsigned int count);
  void cedrus_stop_streaming(struct vb2_queue *vq);
  
-+void cedrus_dst_buf_written(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
-+			    size_t offset, size_t size);
++int cedrus_dst_buf_cpu_begin(struct vb2_buffer *vb);
++int cedrus_dst_buf_cpu_end(struct cedrus_ctx *ctx, struct vb2_buffer *vb,
++			   size_t offset, size_t size);
 +
  #endif
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -447,8 +447,8 @@
+ 	irq_dec = platform_get_irq(dev->pdev, 0);
+ 	if (irq_dec <= 0)
+ 		return irq_dec;
+-	ret = devm_request_irq(dev->dev, irq_dec, cedrus_irq,
+-			       0, dev_name(dev->dev), dev);
++	ret = devm_request_threaded_irq(dev->dev, irq_dec, NULL, cedrus_irq,
++					IRQF_ONESHOT, dev_name(dev->dev), dev);
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to request IRQ\n");
+ 
