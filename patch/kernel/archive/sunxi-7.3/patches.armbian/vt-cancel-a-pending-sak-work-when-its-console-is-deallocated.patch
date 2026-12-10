@@ -1,0 +1,45 @@
+From 481963a5bcc231b6ea7395359cd8e299687f98b1 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 10:40:52 +0000
+Subject: [PATCH] vt: cancel a pending SAK work when its console is deallocated
+
+vc_deallocate() never cancels vc_cons[].SAK_work. SAK is only queued
+for the foreground console, so switching away, VT_DISALLOCATE and
+re-allocating can run while the work is still queued; vc_SAK() then
+acts on the new incarnation of the console.
+
+The init-once half of mainline fix 0fe6417feee5 ("vt: initialise the
+SAK work of every console once") is already in this tree (336292cdb);
+this is its remaining delta. SAK_work lives in the static vc_cons[]
+array, not in vc_data, and vc_SAK() re-reads vc_cons[].d under
+console_lock and copes with it being NULL. Cancel a still-pending SAK
+in vc_deallocate() with the asynchronous cancel_work(): the _sync
+form would deadlock against a running vc_SAK() blocked on
+console_lock.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/tty/vt/vt.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
+index fc77d1e..a55e02a 100644
+--- a/drivers/tty/vt/vt.c
++++ b/drivers/tty/vt/vt.c
+@@ -1369,6 +1369,13 @@ struct vc_data *vc_deallocate(unsigned int currcons)
+ 		put_pid(vc->vt_pid);
+ 		vc_uniscr_set(vc, NULL);
+ 		kvfree(vc->vc_screenbuf);
++		/*
++		 * Drop a still-pending SAK for this console. Use the
++		 * asynchronous form: a running vc_SAK() waits for
++		 * console_lock, which here is held, so the _sync form
++		 * would deadlock against it.
++		 */
++		cancel_work(&vc_cons[currcons].SAK_work);
+ 		vc_cons[currcons].d = NULL;
+ 		if (vc->vc_saved_screen != NULL) {
+ 			kvfree(vc->vc_saved_screen);
+-- 
+2.55.0
+
