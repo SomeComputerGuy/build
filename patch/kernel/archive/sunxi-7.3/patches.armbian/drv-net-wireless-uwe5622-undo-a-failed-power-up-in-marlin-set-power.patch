@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:01:51 +0000
+Subject: wireless: uwe5622: undo the chip enable, ini flag and
+ pub-int on a failed power-up
+
+marlin_set_power() goes to out: on every failed power-up since the card dump recovery, but out: did not undo what chip_power_on() took: the chip enable count stayed at 1, so the retry got no enable pulse, and the pub-int stayed enabled, so the retry enabled it a second time. A failed or refused WLAN start also left wifi_need_download_ini_flag advanced, so the retry loaded the firmware without its ini on boards that skip the second download.
+
+Release the chip enable and the pub-int in out: (the pub-int helper now ignores a repeated state), and reset the ini flag when a WLAN start fails in start_marlin(). The chip enable and pub-int fixes only run on boards with those GPIOs (CONFIG_WCN_PARSE_DTS); they are build-checked only.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c | 10 +++++++++-
+ drivers/net/wireless/uwe5622/unisocwcn/sleep/sdio_int.c    |  3 ++-
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+@@ -3848,9 +3848,14 @@ out:
+ #endif
+ 	sprdwcn_bus_driver_unregister();
+ 	marlin_clk_enable(false);
++	marlin_chip_en(false, false);
+ 	marlin_digital_power_enable(false);
+ 	marlin_analog_power_enable(false);
+ 	chip_reset_release(0);
++#ifdef CONFIG_WCN_SDIO
++	if (marlin_int_ap_present())
++		sdio_pub_int_poweron(false);
++#endif
+ 	marlin_dev->power_state = 0;
+ 	sprdwcn_bus_set_carddump_status(false);
+ 	WCN_DEBUG("mutex_unlock\n");
+@@ -4042,8 +4047,11 @@ int start_marlin(u32 subsys)
+ 			/* not need write cali */
+ 			marlin_dev->wifi_need_download_ini_flag = 2;
+ 	}
+-	if (marlin_set_power(subsys, true))
++	if (marlin_set_power(subsys, true)) {
++		if (subsys == MARLIN_WIFI)
++			marlin_dev->wifi_need_download_ini_flag = 0;
+ 		return -1;
++	}
+ 
+ #ifdef CONFIG_MEM_PD
+ 	return mem_pd_mgr(subsys, true);
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/sleep/sdio_int.c b/drivers/net/wireless/uwe5622/unisocwcn/sleep/sdio_int.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/sleep/sdio_int.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/sleep/sdio_int.c
+@@ -289,7 +289,8 @@ void sdio_pub_int_poweron(bool state)
+ 	if (sdio_int.pub_int_num <= 0)
+ 		return;
+ 
+-	atomic_set(&(sdio_int.chip_power_on), state);
++	if (atomic_xchg(&(sdio_int.chip_power_on), state) == state)
++		return;
+ 
+ 	if (state)
+ 		enable_irq(sdio_int.pub_int_num);
+-- 
+2.55.0
+
