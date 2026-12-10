@@ -1,0 +1,60 @@
+From 0eb06e5f8f38146c9220aefb68bf48a7bad96692 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 15:54:56 +0000
+Subject: mtd: spi-nor: don't enter reclaim during probe
+
+The SPI pump allocates its scatterlist with GFP_KERNEL while holding
+the controller io_mutex, for every probe transfer (SFDP reads included).
+Entering filesystem reclaim there closes a lockdep cycle against a
+queue freeze in elevator_change():
+
+  &q->elevator_lock -> set->srcu -> mtdblock dev lock -> nor lock ->
+  SPI bus/io locks -> fs_reclaim -> &q->q_usage_counter(io)
+
+Wrap spi_nor_scan() in a NOIO scope, as mtd_queue_rq() does for
+request processing. Probe has no I/O in flight on this device yet.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Assisted-by: Claude
+---
+ drivers/mtd/spi-nor/core.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/mtd/spi-nor/core.c b/drivers/mtd/spi-nor/core.c
+index c8aac8da0fea..ef5dbd93f59f 100644
+--- a/drivers/mtd/spi-nor/core.c
++++ b/drivers/mtd/spi-nor/core.c
+@@ -19,6 +19,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/sched/mm.h>
+ #include <linux/sched/task_stack.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
+@@ -3566,6 +3567,7 @@ static int spi_nor_probe(struct spi_mem *spimem)
+ 	 */
+ 	const struct spi_nor_hwcaps hwcaps = { .mask = SNOR_HWCAPS_ALL };
+ 	char *flash_name;
++	unsigned int noio_flags;
+ 	int ret;
+ 
+ 	ret = devm_regulator_get_enable(dev, "vcc");
+@@ -3601,7 +3603,14 @@ static int spi_nor_probe(struct spi_mem *spimem)
+ 	else
+ 		flash_name = spi->modalias;
+ 
++	/*
++	 * Probe transfers allocate in the SPI pump while holding the
++	 * controller locks. Keep that allocation out of reclaim, as in
++	 * mtd_queue_rq(): reclaim may wait on block I/O.
++	 */
++	noio_flags = memalloc_noio_save();
+ 	ret = spi_nor_scan(nor, flash_name, &hwcaps);
++	memalloc_noio_restore(noio_flags);
+ 	if (ret)
+ 		return ret;
+ 
+-- 
+2.55.0
+
