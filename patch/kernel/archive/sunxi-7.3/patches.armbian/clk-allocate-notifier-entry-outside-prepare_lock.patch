@@ -1,0 +1,343 @@
+From 7faba62e5bdf43106f959b96fcbc2157565df533 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:59:38 +0000
+Subject: [PATCH] clk: allocate notifier entry outside prepare_lock
+
+clk_notifier_register() allocated the clk_notifier and initialized
+its SRCU head under prepare_lock; both allocations may enter fs
+reclaim. prepare_lock is also taken on I/O paths, e.g.
+clk_get_rate() from an SPI transfer under the controller io_mutex,
+itself under the MTD block locks an elevator switch waits on.
+Entering reclaim there inverts the fs_reclaim ->
+q_usage_counter(io) order taught in blk_alloc_queue() and closes a
+circular locking dependency against elevator_change(), which
+freezes the queue before taking elevator_lock:
+
+  &q->elevator_lock --> set->srcu --> &new->lock (mtdblock) -->
+  &nor->lock --> &ctlr->bus_lock_mutex --> &ctlr->io_mutex -->
+  prepare_lock --> fs_reclaim --> &q->q_usage_counter(io)
+
+  -> #7 (fs_reclaim):
+       fs_reclaim_acquire
+       __kmalloc_cache_noprof
+       clk_notifier_register
+       ccu_pll_notifier_register
+       sun50i_h616_ccu_probe
+  -> #6 (prepare_lock):
+       clk_prepare_lock
+       clk_get_rate
+       sun6i_spi_transfer_one
+       spi_transfer_one_message
+       ...
+       mtdblock_readsect
+
+Search for an existing entry under prepare_lock first and register
+directly on it. Only if there is none, drop the lock, allocate and
+SRCU-initialize the entry, relock and search again, freeing the
+speculative entry after dropping the lock if a registration raced
+in. Mirror this in clk_notifier_unregister(): unlink the entry
+under prepare_lock once the chain is empty and do the SRCU cleanup
+and kfree after dropping it. Count notifiers only on successful
+registration and unregistration, and unlink a fresh entry when
+registration fails.
+
+This removes the prepare_lock -> fs_reclaim edge of the cycle
+above. The companion SPI patch in this series removes the other
+edge into fs_reclaim; both are needed to close the cycle.
+
+Fixes: b2476490ef11 ("clk: introduce the common clock framework")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/clk/clk.c      |  82 ++++++++++++++++++++++---------
+ drivers/clk/clk_test.c | 106 ++++++++++++++++++++++++++++++++++++-----
+ 2 files changed, 152 insertions(+), 36 deletions(-)
+
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+index d045e8d..04012f1 100644
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -4903,8 +4903,8 @@ void __clk_put(struct clk *clk)
+  */
+ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
+ {
+-	struct clk_notifier *cn;
+-	int ret = -ENOMEM;
++	struct clk_notifier *cn = NULL, *found = NULL, *iter;
++	int ret;
+ 
+ 	if (!clk || !nb)
+ 		return -EINVAL;
+@@ -4912,28 +4912,58 @@ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
+ 	clk_prepare_lock();
+ 
+ 	/* search the list of notifiers for this clk */
+-	list_for_each_entry(cn, &clk_notifier_list, node)
+-		if (cn->clk == clk)
+-			goto found;
++	list_for_each_entry(iter, &clk_notifier_list, node) {
++		if (iter->clk == clk) {
++			found = iter;
++			break;
++		}
++	}
+ 
+-	/* if clk wasn't in the notifier list, allocate new clk_notifier */
+-	cn = kzalloc_obj(*cn);
+-	if (!cn)
+-		goto out;
++	if (!found) {
++		/*
++		 * No entry for this clk yet. Drop the lock and allocate
++		 * and SRCU-initialize the entry: both may enter fs
++		 * reclaim, which must not happen under prepare_lock.
++		 * Search again afterwards, as a registration may have
++		 * raced in.
++		 */
++		clk_prepare_unlock();
+ 
+-	cn->clk = clk;
+-	srcu_init_notifier_head(&cn->notifier_head);
++		cn = kzalloc_obj(*cn);
++		if (!cn)
++			return -ENOMEM;
+ 
+-	list_add(&cn->node, &clk_notifier_list);
++		cn->clk = clk;
++		srcu_init_notifier_head(&cn->notifier_head);
+ 
+-found:
+-	ret = srcu_notifier_chain_register(&cn->notifier_head, nb);
++		clk_prepare_lock();
+ 
+-	clk->core->notifier_count++;
++		list_for_each_entry(iter, &clk_notifier_list, node) {
++			if (iter->clk == clk) {
++				found = iter;
++				break;
++			}
++		}
++
++		if (!found) {
++			found = cn;
++			list_add(&found->node, &clk_notifier_list);
++		}
++	}
++
++	ret = srcu_notifier_chain_register(&found->notifier_head, nb);
++	if (!ret)
++		clk->core->notifier_count++;
++	else if (found == cn)
++		list_del(&cn->node);
+ 
+-out:
+ 	clk_prepare_unlock();
+ 
++	if (cn && (found != cn || ret)) {
++		srcu_cleanup_notifier_head(&cn->notifier_head);
++		kfree(cn);
++	}
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(clk_notifier_register);
+@@ -4951,7 +4981,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
+  */
+ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+ {
+-	struct clk_notifier *cn;
++	struct clk_notifier *cn, *free_cn = NULL;
+ 	int ret = -ENOENT;
+ 
+ 	if (!clk || !nb)
+@@ -4963,13 +4993,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+ 		if (cn->clk == clk) {
+ 			ret = srcu_notifier_chain_unregister(&cn->notifier_head, nb);
+ 
+-			clk->core->notifier_count--;
++			if (!ret) {
++				clk->core->notifier_count--;
+ 
+-			/* XXX the notifier code should handle this better */
+-			if (!cn->notifier_head.head) {
+-				srcu_cleanup_notifier_head(&cn->notifier_head);
+-				list_del(&cn->node);
+-				kfree(cn);
++				/* XXX the notifier code should handle this better */
++				if (!cn->notifier_head.head) {
++					list_del(&cn->node);
++					free_cn = cn;
++				}
+ 			}
+ 			break;
+ 		}
+@@ -4977,6 +5008,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+ 
+ 	clk_prepare_unlock();
+ 
++	if (free_cn) {
++		srcu_cleanup_notifier_head(&free_cn->notifier_head);
++		kfree(free_cn);
++	}
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(clk_notifier_unregister);
+diff --git a/drivers/clk/clk_test.c b/drivers/clk/clk_test.c
+index 21e62d6..a78041b 100644
+--- a/drivers/clk/clk_test.c
++++ b/drivers/clk/clk_test.c
+@@ -2364,32 +2364,55 @@ struct clk_mux_notifier_ctx {
+ 	struct notifier_block clk_nb;
+ 	struct clk_mux_notifier_rate_change pre_rate_change;
+ 	struct clk_mux_notifier_rate_change post_rate_change;
++	struct notifier_block clk_nb2;
++	struct clk_mux_notifier_rate_change pre_rate_change2;
++	struct clk_mux_notifier_rate_change post_rate_change2;
+ };
+ 
+ #define NOTIFIER_TIMEOUT_MS 100
+ 
+-static int clk_mux_notifier_callback(struct notifier_block *nb,
+-				     unsigned long action, void *data)
++static void clk_mux_notifier_record(struct clk_mux_notifier_rate_change *pre,
++				    struct clk_mux_notifier_rate_change *post,
++				    unsigned long action, void *data)
+ {
+ 	struct clk_notifier_data *clk_data = data;
+-	struct clk_mux_notifier_ctx *ctx = container_of(nb,
+-							struct clk_mux_notifier_ctx,
+-							clk_nb);
+ 
+ 	if (action & PRE_RATE_CHANGE) {
+-		ctx->pre_rate_change.old_rate = clk_data->old_rate;
+-		ctx->pre_rate_change.new_rate = clk_data->new_rate;
+-		ctx->pre_rate_change.done = true;
+-		wake_up_interruptible(&ctx->pre_rate_change.wq);
++		pre->old_rate = clk_data->old_rate;
++		pre->new_rate = clk_data->new_rate;
++		pre->done = true;
++		wake_up_interruptible(&pre->wq);
+ 	}
+ 
+ 	if (action & POST_RATE_CHANGE) {
+-		ctx->post_rate_change.old_rate = clk_data->old_rate;
+-		ctx->post_rate_change.new_rate = clk_data->new_rate;
+-		ctx->post_rate_change.done = true;
+-		wake_up_interruptible(&ctx->post_rate_change.wq);
++		post->old_rate = clk_data->old_rate;
++		post->new_rate = clk_data->new_rate;
++		post->done = true;
++		wake_up_interruptible(&post->wq);
+ 	}
++}
++
++static int clk_mux_notifier_callback(struct notifier_block *nb,
++				     unsigned long action, void *data)
++{
++	struct clk_mux_notifier_ctx *ctx = container_of(nb,
++							struct clk_mux_notifier_ctx,
++							clk_nb);
++
++	clk_mux_notifier_record(&ctx->pre_rate_change,
++				&ctx->post_rate_change, action, data);
++	return 0;
++}
+ 
++static int clk_mux_notifier_second_callback(struct notifier_block *nb,
++					    unsigned long action, void *data)
++{
++	struct clk_mux_notifier_ctx *ctx = container_of(nb,
++							struct clk_mux_notifier_ctx,
++							clk_nb2);
++
++	clk_mux_notifier_record(&ctx->pre_rate_change2,
++				&ctx->post_rate_change2, action, data);
+ 	return 0;
+ }
+ 
+@@ -2404,8 +2427,11 @@ static int clk_mux_notifier_test_init(struct kunit *test)
+ 		return -ENOMEM;
+ 	test->priv = ctx;
+ 	ctx->clk_nb.notifier_call = clk_mux_notifier_callback;
++	ctx->clk_nb2.notifier_call = clk_mux_notifier_second_callback;
+ 	init_waitqueue_head(&ctx->pre_rate_change.wq);
+ 	init_waitqueue_head(&ctx->post_rate_change.wq);
++	init_waitqueue_head(&ctx->pre_rate_change2.wq);
++	init_waitqueue_head(&ctx->post_rate_change2.wq);
+ 
+ 	ctx->mux_ctx.parents_ctx[0].hw.init = CLK_HW_INIT_NO_PARENT("parent-0",
+ 								    &clk_dummy_rate_ops,
+@@ -2444,6 +2470,7 @@ static void clk_mux_notifier_test_exit(struct kunit *test)
+ 	struct clk_mux_notifier_ctx *ctx = test->priv;
+ 	struct clk *clk = ctx->clk;
+ 
++	clk_notifier_unregister(clk, &ctx->clk_nb2);
+ 	clk_notifier_unregister(clk, &ctx->clk_nb);
+ 	clk_put(clk);
+ 
+@@ -2488,8 +2515,61 @@ static void clk_mux_notifier_set_parent_test(struct kunit *test)
+ 	clk_put(clk);
+ }
+ 
++/*
++ * Test that a second notifier registered on the same clk is notified
++ * alongside the first, and that unregistering the second leaves the
++ * first notifier working.
++ */
++static void clk_mux_notifier_second_set_parent_test(struct kunit *test)
++{
++	struct clk_mux_notifier_ctx *ctx = test->priv;
++	struct clk_hw *hw = &ctx->mux_ctx.hw;
++	struct clk *clk = clk_hw_get_clk(hw, NULL);
++	struct clk *new_parent = clk_hw_get_clk(&ctx->mux_ctx.parents_ctx[1].hw, NULL);
++	struct clk *old_parent = clk_hw_get_clk(&ctx->mux_ctx.parents_ctx[0].hw, NULL);
++	int ret;
++
++	ret = clk_notifier_register(clk, &ctx->clk_nb2);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	ret = clk_set_parent(clk, new_parent);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	ret = wait_event_interruptible_timeout(ctx->pre_rate_change2.wq,
++					       ctx->pre_rate_change2.done,
++					       msecs_to_jiffies(NOTIFIER_TIMEOUT_MS));
++	KUNIT_ASSERT_GT(test, ret, 0);
++
++	KUNIT_EXPECT_EQ(test, ctx->pre_rate_change2.old_rate, DUMMY_CLOCK_RATE_1);
++	KUNIT_EXPECT_EQ(test, ctx->pre_rate_change2.new_rate, DUMMY_CLOCK_RATE_2);
++
++	ret = wait_event_interruptible_timeout(ctx->pre_rate_change.wq,
++					       ctx->pre_rate_change.done,
++					       msecs_to_jiffies(NOTIFIER_TIMEOUT_MS));
++	KUNIT_ASSERT_GT(test, ret, 0);
++
++	ret = clk_notifier_unregister(clk, &ctx->clk_nb2);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	ctx->pre_rate_change2.done = false;
++	ctx->pre_rate_change.done = false;
++
++	ret = clk_set_parent(clk, old_parent);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	ret = wait_event_interruptible_timeout(ctx->pre_rate_change.wq,
++					       ctx->pre_rate_change.done,
++					       msecs_to_jiffies(NOTIFIER_TIMEOUT_MS));
++	KUNIT_ASSERT_GT(test, ret, 0);
++	KUNIT_EXPECT_FALSE(test, ctx->pre_rate_change2.done);
++
++	clk_put(old_parent);
++	clk_put(new_parent);
++	clk_put(clk);
++}
++
+ static struct kunit_case clk_mux_notifier_test_cases[] = {
+ 	KUNIT_CASE(clk_mux_notifier_set_parent_test),
++	KUNIT_CASE(clk_mux_notifier_second_set_parent_test),
+ 	{}
+ };
+ 
+-- 
+2.55.0
+
