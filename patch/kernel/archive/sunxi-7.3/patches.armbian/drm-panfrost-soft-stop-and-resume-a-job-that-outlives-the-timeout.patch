@@ -1,4 +1,4 @@
-From b8cb9131762f08ed39ee65b69784924504c6650f Mon Sep 17 00:00:00 2001
+From 926a17dc68ce5c61cee3b19528a1a2a3f79bd726 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 10 Nov 2026 05:00:27 +0000
 Subject: [PATCH] drm/panfrost: Soft-stop and resume a job that outlives the
@@ -53,7 +53,7 @@ rerun is packaged (w2pf PF legs).
  4 files changed, 176 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index da60e7d1c..fe95331ff 100644
+index 65681a1ce..3c411fcd1 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -27,6 +27,21 @@
@@ -129,15 +129,11 @@ index da60e7d1c..fe95331ff 100644
  		drm_sched_increase_karma(bad);
  
  	/* Mask job interrupts and synchronize to make sure we won't be
-@@ -719,24 +760,63 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -718,20 +759,63 @@ panfrost_reset(struct panfrost_device *pfdev,
  	}
  	spin_unlock(&pfdev->js->job_lock);
  
--	/* Wait at most 10ms for soft-stops to complete. Every slot must have
--	 * gone idle before we touch the queues: a job that is still stopping
--	 * (or finishing) raises its interrupt later, when its entry in
--	 * pfdev->jobs[] is gone or belongs to its own resubmission.
--	 */
+-	/* Wait at most 10ms for soft-stops to complete */
 -	ret = read_poll_timeout(panfrost_slots_idle, idle, idle, 10, 10000,
 +	/* No slot may be active when we touch the queues. */
 +	ret = read_poll_timeout(panfrost_slots_idle, idle, idle,
@@ -202,7 +198,7 @@ index da60e7d1c..fe95331ff 100644
  	 * Let's also make sure the cycle counting register's refcnt is
  	 * kept balanced to prevent it from running forever
  	 */
-@@ -742,19 +826,37 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -741,9 +825,20 @@ panfrost_reset(struct panfrost_device *pfdev,
  			pfdev->jobs[i][pfdev->jobs[i][0] ? 1 : 0] = evicted[i];
  
  		for (j = 0; j < ARRAY_SIZE(pfdev->jobs[0]) && pfdev->jobs[i][j]; j++) {
@@ -224,9 +220,10 @@ index da60e7d1c..fe95331ff 100644
  		}
  	}
  	memset(pfdev->jobs, 0, sizeof(pfdev->jobs));
- 	spin_unlock(&pfdev->js->job_lock);
+@@ -751,10 +846,17 @@ panfrost_reset(struct panfrost_device *pfdev,
  
  	/* Proceed with reset now. */
+ 	panfrost_mmu_suspend_irq(pfdev);
 -	panfrost_device_reset(pfdev, false);
 +	if (reset_gpu) {
 +		panfrost_device_reset(pfdev, false);
@@ -254,7 +251,7 @@ index da60e7d1c..fe95331ff 100644
  
  	/*
  	 * If the GPU managed to complete this jobs fence, the timeout has
-@@ -808,18 +913,57 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
+@@ -808,18 +913,56 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
  		return DRM_GPU_SCHED_STAT_NO_HANG;
  	}
  
@@ -271,8 +268,7 @@ index da60e7d1c..fe95331ff 100644
 +	if (job_active) {
 +		if (!job->soft_stop_since) {
 +			job->soft_stop_since = ktime_get();
-+		}
-+		else if (ktime_ms_delta(ktime_get(), job->soft_stop_since) >
++		} else if (ktime_ms_delta(ktime_get(), job->soft_stop_since) >
 +			 JOB_SOFT_STOP_MAX_MS) {
 +			dev_err(pfdev->base.dev, "job still active after %u ms of soft-stops, resetting instead of resuming it again\n",
 +				JOB_SOFT_STOP_MAX_MS);
@@ -344,11 +340,11 @@ index 0ed45e28b..66eeecf39 100644
  
  struct panfrost_js_ctx {
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 92a4d2963..7c496e66e 100644
+index 1a7e29abc..b3fe46d4a 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -1032,3 +1032,11 @@ void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
- 	mmu_write(pfdev, MMU_INT_MASK, 0);
+@@ -1033,3 +1033,11 @@ void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
+ 
  	synchronize_irq(pfdev->mmu_irq);
  }
 +
