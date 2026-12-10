@@ -13,10 +13,10 @@ Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
-index 2e60f65..c7fd5ac 100644
+index 2e60f65..c7fd5ac
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
-@@ -624,13 +624,12 @@ static inline bool cedrus_fmt_is_scaled(struct cedrus_ctx *ctx,
+@@ -624,13 +624,12 @@
  
  /*
   * Size of a 10-bit YUV 4:2:0 AFBC 16x16 split surface. The decoders write
@@ -34,20 +34,19 @@ index 2e60f65..c7fd5ac 100644
  }
  
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-index 50bac24..c3bc3d9 100644
+index 50bac24..5c865de
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-@@ -378,12 +378,12 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
+@@ -377,13 +377,9 @@
+ 		/* Zero bytes per line for compressed destination. */
  		bytesperline = 0;
  
- 		/*
+-		/*
 -		 * The decoders write whole macroblock rows below the 4 rows
 -		 * above the picture (cedrus_dst_picture_top()): a 1080 line
 -		 * H.264 format takes 1088 + 4 lines.
-+		 * The decoders write whole coding blocks of up to 64 lines
-+		 * (H.265 CTBs), shifted down by the 4 rows above the picture
-+		 * (cedrus_dst_picture_top()).
- 		 */
+-		 */
++		/* As cedrus_afbc_10_size(), with the 4 rows of H.264 and H.265. */
  		sizeimage = DIV_ROUND_UP(width, 16) *
 -			    DIV_ROUND_UP(ALIGN(height, 16) + 4, 16) *
 +			    DIV_ROUND_UP(ALIGN(height, 64) + 4, 16) *

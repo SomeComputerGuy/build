@@ -15,7 +15,11 @@ vb2 invalidates the CPU cache when such a buffer is done, so write back
 what the driver itself wrote (monochrome H.264 chroma, JPEG
 post-process). Imported DMABUF buffers get the same write-back: vb2
 does not sync them and their memory may be cached. The JPEG step runs
-in the interrupt handler, so map every buffer when it is queued.
+in the interrupt handler, so map JPEG and H.264 buffers when queued:
+the H.264 mono fill must not silently skip an unmapped buffer.
+
+Opting into NON_COHERENT costs a cache clean at QBUF and an invalidate
+at DONE, unless NO_CACHE_CLEAN/NO_CACHE_INVALIDATE are set.
 
 The write-back needs a bidirectional queue. DMABUF CAPTURE buffers are
 now mapped read/write in the IOMMU.
@@ -63,28 +67,29 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  struct cedrus_dec_ops cedrus_dec_ops_jpeg = {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-@@ -13,6 +13,8 @@
+@@ -13,5 +13,8 @@
   * Marek Szyprowski, <m.szyprowski@samsung.com>
   */
  
 +#include <linux/dma-mapping.h>
++#include <linux/highmem.h>
 +#include <linux/mm.h>
  #include <linux/pm_runtime.h>
  
- #include <media/videobuf2-dma-contig.h>
-@@ -1159,6 +1160,11 @@ static int cedrus_buf_prepare(struct vb2_buffer *vb)
+@@ -1159,6 +1161,12 @@ static int cedrus_buf_prepare(struct vb2_buffer *vb)
  		/* The layout the picture has in this buffer. */
  		vb2_to_cedrus_buffer(vb)->fmt = *pix_fmt;
  
-+		/* Map now: the JPEG post-process step runs in the interrupt handler. */
-+		if (ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG &&
++		/* Map now: JPEG post-process runs in IRQ; H.264 mono fill needs it. */
++		if ((ctx->src_fmt.pixelformat == V4L2_PIX_FMT_JPEG ||
++		     ctx->src_fmt.pixelformat == V4L2_PIX_FMT_H264_SLICE) &&
 +		    !vb2_plane_vaddr(vb, 0))
 +			return -ENOMEM;
 +
  		if (ctx->current_codec && ctx->current_codec->extra_cap_size)
  			payload -= ctx->current_codec->extra_cap_size(ctx,
  								     pix_fmt);
-@@ -1307,7 +1313,33 @@ int cedrus_queue_init(void *priv, struct vb2_queue *src_vq,
+@@ -1307,7 +1315,38 @@ int cedrus_queue_init(void *priv, struct vb2_queue *src_vq,
  	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
  	dst_vq->lock = &ctx->dev->dev_mutex;
  	dst_vq->dev = ctx->dev->dev;
@@ -103,9 +108,14 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +			    size_t offset, size_t size)
 +{
 +	dma_addr_t addr;
++	void *vaddr;
 +
 +	if (!vb->vb2_queue->non_coherent_mem && vb->memory != VB2_MEMORY_DMABUF)
 +		return;
++
++	vaddr = vb2_plane_vaddr(vb, 0);
++	if (vaddr)
++		flush_kernel_vmap_range(vaddr + offset, size);
 +
 +	addr = vb2_dma_contig_plane_dma_addr(vb, 0) + offset;
 +
