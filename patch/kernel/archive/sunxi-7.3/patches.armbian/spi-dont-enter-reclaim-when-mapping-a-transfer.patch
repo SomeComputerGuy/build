@@ -1,0 +1,47 @@
+From 9ebe567cfa5cb650f366d92a7c970aea535b7cb1 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:59:24 +0000
+Subject: [PATCH] spi: don't enter reclaim when mapping a transfer
+
+spi_map_buf_attrs() runs in the SPI pump under the controller
+io_mutex, both in the submitting task and in the pump kthread.
+Its scatterlist allocation used GFP_KERNEL, so direct reclaim
+could be entered while holding io_mutex and the bus lock.
+
+Reclaim may need I/O through a queue that is frozen, inverting
+the fs_reclaim -> q_usage_counter(io) order taught in
+blk_alloc_queue() and closing a lockdep cycle against an
+elevator switch, which freezes the queue before taking
+elevator_lock. The MTD block layer reaches this path under its
+dev and nor locks, e.g. from spi-nor probe.
+
+Allocate the scatterlist with GFP_NOIO at the allocation site,
+so the guarantee holds for every caller and context, including
+the pump kthread and runtime mtdchar transfers, instead of a
+caller-side NOIO scope. This removes one of the two edges into
+fs_reclaim in the reported cycle; the companion clk patch in
+this series removes the other.
+
+Fixes: 6ad45a27cbe3 ("spi: Make core DMA mapping functions generate scatterlists")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/spi/spi.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/spi/spi.c b/drivers/spi/spi.c
+index c0bce20..87f6dca 100644
+--- a/drivers/spi/spi.c
++++ b/drivers/spi/spi.c
+@@ -1349,7 +1349,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
+ 		return -EINVAL;
+ 	}
+ 
+-	ret = sg_alloc_table(sgt, sgs, GFP_KERNEL);
++	ret = sg_alloc_table(sgt, sgs, GFP_NOIO);
+ 	if (ret != 0)
+ 		return ret;
+ 
+-- 
+2.55.0
+
