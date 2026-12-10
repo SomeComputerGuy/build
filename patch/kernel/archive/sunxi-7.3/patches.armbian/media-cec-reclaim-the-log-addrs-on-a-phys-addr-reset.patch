@@ -1,6 +1,6 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 0cbbfb6d932263177281d9e15745b504281baafb Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 00:00:00 +0000
+Date: Thu, 10 Dec 2026 23:24:23 +0000
 Subject: [PATCH] media: cec: reclaim the log addrs on a phys addr reset
 
 If claiming the logical addresses fails (e.g. the sink is still
@@ -11,13 +11,21 @@ adapter stayed unconfigured until the address changed. Re-claim
 the log addrs on a same-address reset when unconfigured, and ask
 for a reconfigure while a claim is still running.
 
+Rebased on the HPD_PRESENT rework (707709cc20d1): the unregistered
+check now runs before the same-address return, and the HPD state
+event is posted first; on 7.3 the same check is kept inline.
+
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+ drivers/media/cec/core/cec-adap.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
 diff --git a/drivers/media/cec/core/cec-adap.c b/drivers/media/cec/core/cec-adap.c
+index ee8a200b9..709889daf 100644
 --- a/drivers/media/cec/core/cec-adap.c
 +++ b/drivers/media/cec/core/cec-adap.c
-@@ -1732,8 +1732,16 @@
+@@ -1732,8 +1732,16 @@ void __cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block)
  	bool becomes_invalid = phys_addr == CEC_PHYS_ADDR_INVALID;
  	bool is_invalid = adap->phys_addr == CEC_PHYS_ADDR_INVALID;
  
@@ -35,3 +43,6 @@ diff --git a/drivers/media/cec/core/cec-adap.c b/drivers/media/cec/core/cec-adap
  	if (!becomes_invalid && adap->devnode.unregistered)
  		return;
  
+-- 
+2.55.0
+
