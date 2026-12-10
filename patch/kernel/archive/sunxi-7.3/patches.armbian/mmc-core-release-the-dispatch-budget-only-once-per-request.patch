@@ -1,0 +1,153 @@
+From 2f2d73b451ff5b941ee3678060bd105927b5c584 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 05:39:48 +0000
+Subject: [PATCH] mmc: core: Release the dispatch budget only once per request
+
+queue_rq returned BLK_STS_RESOURCE after putting the budget
+itself, but left the request token at 0.
+blk_mq_release_budgets() then put the same budget again, drove
+the counter below zero and let the scheduler dispatch far more
+than the budget.
+
+Clear the token on every driver put, as SCSI does, and start it
+at -1. The .put_budget callback also ignores negative tokens.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/mmc/core/block.c |  9 ++++++---
+ drivers/mmc/core/queue.c | 22 +++++++++++++++++++---
+ drivers/mmc/core/queue.h |  1 +
+ 3 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/mmc/core/block.c b/drivers/mmc/core/block.c
+index 7cc9c8c4a9c4..91c3020f9495 100644
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -1576,6 +1576,8 @@ static void mmc_blk_cqe_complete_rq(struct mmc_queue *mq, struct request *req)
+ 
+ 	if (put_card)
+ 		mmc_put_card(mq->card, &mq->ctx);
++
++	mmc_queue_put_budget_req(req);
+ }
+ 
+ void mmc_blk_cqe_recovery(struct mmc_queue *mq)
+@@ -2114,7 +2116,8 @@ static void mmc_blk_mq_poll_completion(struct mmc_queue *mq,
+ 	mmc_blk_urgent_bkops(mq, mqrq);
+ }
+ 
+-static void mmc_blk_mq_dec_in_flight(struct mmc_queue *mq, enum mmc_issue_type issue_type)
++static void mmc_blk_mq_dec_in_flight(struct mmc_queue *mq, struct request *req,
++				     enum mmc_issue_type issue_type)
+ {
+ 	unsigned long flags;
+ 	bool put_card;
+@@ -2130,7 +2133,7 @@ static void mmc_blk_mq_dec_in_flight(struct mmc_queue *mq, enum mmc_issue_type i
+ 	if (put_card)
+ 		mmc_put_card(mq->card, &mq->ctx);
+ 
+-	mmc_queue_put_budget(mq);
++	mmc_queue_put_budget_req(req);
+ }
+ 
+ static void mmc_blk_mq_post_req(struct mmc_queue *mq, struct request *req,
+@@ -2156,7 +2159,7 @@ static void mmc_blk_mq_post_req(struct mmc_queue *mq, struct request *req,
+ 			blk_mq_complete_request(req);
+ 	}
+ 
+-	mmc_blk_mq_dec_in_flight(mq, issue_type);
++	mmc_blk_mq_dec_in_flight(mq, req, issue_type);
+ }
+ 
+ void mmc_blk_mq_recovery(struct mmc_queue *mq)
+diff --git a/drivers/mmc/core/queue.c b/drivers/mmc/core/queue.c
+index c2bc0720e8d4..1fbf4747ee76 100644
+--- a/drivers/mmc/core/queue.c
++++ b/drivers/mmc/core/queue.c
+@@ -225,6 +225,7 @@ static int mmc_mq_init_request(struct blk_mq_tag_set *set, struct request *req,
+ 	if (!mq_rq->sg)
+ 		return -ENOMEM;
+ 
++	mq_rq->budget_token = -1;
+ 	return 0;
+ }
+ 
+@@ -257,8 +258,21 @@ void mmc_queue_put_budget(struct mmc_queue *mq)
+ 		blk_mq_run_hw_queues(mq->queue, true);
+ }
+ 
++void mmc_queue_put_budget_req(struct request *req)
++{
++	/*
++	 * Clear the token so blk-mq does not release the budget a second
++	 * time for this request (blk_mq_release_budgets()).
++	 */
++	req_to_mmc_queue_req(req)->budget_token = -1;
++	mmc_queue_put_budget(req->q->queuedata);
++}
++
+ static void mmc_mq_put_budget(struct request_queue *q, int budget_token)
+ {
++	if (budget_token < 0)
++		return;
++
+ 	mmc_queue_put_budget(q->queuedata);
+ }
+ 
+@@ -286,7 +300,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 	blk_status_t ret;
+ 
+ 	if (mmc_card_removed(mq->card)) {
+-		mmc_queue_put_budget(mq);
++		mmc_queue_put_budget_req(req);
+ 		req->rq_flags |= RQF_QUIET;
+ 		return BLK_STS_IOERR;
+ 	}
+@@ -297,7 +311,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 
+ 	if (mq->recovery_needed || mq->busy) {
+ 		spin_unlock_irq(&mq->lock);
+-		mmc_queue_put_budget(mq);
++		mmc_queue_put_budget_req(req);
+ 		return BLK_STS_RESOURCE;
+ 	}
+ 
+@@ -306,12 +320,14 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 		if (mmc_cqe_dcmd_busy(mq)) {
+ 			mq->cqe_busy |= MMC_CQE_DCMD_BUSY;
+ 			spin_unlock_irq(&mq->lock);
++			mmc_queue_put_budget_req(req);
+ 			return BLK_STS_RESOURCE;
+ 		}
+ 		break;
+ 	case MMC_ISSUE_ASYNC:
+ 		if (host->hsq_enabled && mq->in_flight[issue_type] > host->hsq_depth) {
+ 			spin_unlock_irq(&mq->lock);
++			mmc_queue_put_budget_req(req);
+ 			return BLK_STS_RESOURCE;
+ 		}
+ 		break;
+@@ -378,7 +394,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 		spin_unlock_irq(&mq->lock);
+ 		if (put_card)
+ 			mmc_put_card(card, &mq->ctx);
+-		mmc_queue_put_budget(mq);
++		mmc_queue_put_budget_req(req);
+ 	} else {
+ 		WRITE_ONCE(mq->busy, false);
+ 	}
+diff --git a/drivers/mmc/core/queue.h b/drivers/mmc/core/queue.h
+index caba4c25a77a..e83ff17e886a 100644
+--- a/drivers/mmc/core/queue.h
++++ b/drivers/mmc/core/queue.h
+@@ -106,6 +106,7 @@ extern void mmc_cleanup_queue(struct mmc_queue *);
+ extern void mmc_queue_suspend(struct mmc_queue *);
+ extern void mmc_queue_resume(struct mmc_queue *);
+ void mmc_queue_put_budget(struct mmc_queue *mq);
++void mmc_queue_put_budget_req(struct request *req);
+ extern unsigned int mmc_queue_map_sg(struct mmc_queue *,
+ 				     struct mmc_queue_req *);
+ 
+-- 
+2.55.0
+
