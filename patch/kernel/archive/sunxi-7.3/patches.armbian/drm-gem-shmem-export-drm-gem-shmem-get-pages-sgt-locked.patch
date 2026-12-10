@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 09:33:57 +0000
+Subject: [PATCH] drm/gem-shmem: Export drm_gem_shmem_get_pages_sgt_locked()
+
+Drivers that hold the reservation lock across a walk of the sg table
+need the locked variant, like the existing *_locked helpers. The
+unlocked getter drops the lock before returning, so the table it
+returns can be freed (purged) before the caller walks it.
+
+The next patch uses this in panfrost_gem_sync().
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/drm_gem_shmem_helper.c | 20 +++++++++++++++++++-
+ include/drm/drm_gem_shmem_helper.h     |  1 +
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+diff --git a/drivers/gpu/drm/drm_gem_shmem_helper.c b/drivers/gpu/drm/drm_gem_shmem_helper.c
+index d654a22a3..26beb6db0 100644
+--- a/drivers/gpu/drm/drm_gem_shmem_helper.c
++++ b/drivers/gpu/drm/drm_gem_shmem_helper.c
+@@ -833,12 +833,29 @@ struct sg_table *drm_gem_shmem_get_sg_table(struct drm_gem_shmem_object *shmem)
+ }
+ EXPORT_SYMBOL_GPL(drm_gem_shmem_get_sg_table);
+ 
+-static struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_object *shmem)
++/**
++ * drm_gem_shmem_get_pages_sgt_locked - Pin pages, dma map them, and return a
++ *				 scatter/gather table for a shmem GEM object,
++ *				 with the reservation lock held
++ * @shmem: shmem GEM object
++ *
++ * This is the locked variant of drm_gem_shmem_get_pages_sgt(). The caller
++ * must hold the object's reservation lock; it is asserted here. The
++ * returned table is valid only while that lock is held, so callers that
++ * need to walk the table under the lock use this instead of the unlocked
++ * getter, which drops the lock before returning.
++ *
++ * Returns:
++ * A pointer to the scatter/gather table of pinned pages or errno on failure.
++ */
++struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_object *shmem)
+ {
+ 	struct drm_gem_object *obj = &shmem->base;
+ 	int ret;
+ 	struct sg_table *sgt;
+ 
++	dma_resv_assert_held(shmem->base.resv);
++
+ 	if (shmem->sgt)
+ 		return shmem->sgt;
+ 
+@@ -869,6 +886,7 @@ static struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_
+ 	drm_gem_shmem_put_pages_locked(shmem);
+ 	return ERR_PTR(ret);
+ }
++EXPORT_SYMBOL_GPL(drm_gem_shmem_get_pages_sgt_locked);
+ 
+ /**
+  * drm_gem_shmem_get_pages_sgt - Pin pages, dma map them, and return a
+diff --git a/include/drm/drm_gem_shmem_helper.h b/include/drm/drm_gem_shmem_helper.h
+index bcbb92f3f..002e177b3 100644
+--- a/include/drm/drm_gem_shmem_helper.h
++++ b/include/drm/drm_gem_shmem_helper.h
+@@ -138,6 +138,7 @@ void drm_gem_shmem_purge_locked(struct drm_gem_shmem_object *shmem);
+ 
+ struct sg_table *drm_gem_shmem_get_sg_table(struct drm_gem_shmem_object *shmem);
+ struct sg_table *drm_gem_shmem_get_pages_sgt(struct drm_gem_shmem_object *shmem);
++struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_object *shmem);
+ 
+ void drm_gem_shmem_print_info(const struct drm_gem_shmem_object *shmem,
+ 			      struct drm_printer *p, unsigned int indent);
+-- 
+Armbian
+
