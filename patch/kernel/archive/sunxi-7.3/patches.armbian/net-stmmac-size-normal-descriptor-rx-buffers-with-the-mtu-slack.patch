@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 06:30:00 +0000
+Subject: [PATCH] net: stmmac: Size normal descriptor RX buffers with the
+ MTU slack
+
+The upstream MTU limit for normal descriptors (b4/sun8i-emac-mtu-limit
+v4, netdev AI review of v3) assumes NET_IP_ALIGN and, on Type-1
+checksum engines, two extra bytes when it derives max_mtu from the
+2032-byte RX buffer. stmmac_setup_dma_desc() sized the buffer without
+that slack: at MTU 1507-1510 a full QinQ frame got a 1536-byte buffer
+and spilled into a second descriptor. Add the same slack when sizing
+for normal descriptors.
+
+Adapted to the cumulative tree: the RX buffer cap at BUF_SIZE_NDESC
+(2032) is already here (drv-net-stmmac-k13v3-2), so RBS1 is already a
+bus-width multiple, and the upstream max_mtu cap is not ported: the
+cumulative jumbo series (k13v3-6) intentionally allows larger MTUs
+with spanning RX. dma_conf->max_frame keeps the frame length without
+the slack.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -1747,6 +1747,20 @@
+ 	return NET_SKB_PAD + NET_IP_ALIGN;
+ }
+ 
++/* Bytes a normal descriptor RX buffer loses to the NET_IP_ALIGN offset
++ * in the bus word it starts in, plus the two bytes a Type-1 checksum
++ * engine appends.
++ */
++static int stmmac_ndesc_rx_slack(struct stmmac_priv *priv)
++{
++	int len = NET_IP_ALIGN;
++
++	if (priv->plat->rx_coe == STMMAC_RX_COE_TYPE1)
++		len += 2;
++
++	return len;
++}
++
+ static int stmmac_set_bfsize(int len)
+ {
+ 	int ret;
+@@ -4504,6 +4518,10 @@
+ 	len = mtu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN;
+ 	dma_conf->max_frame = len;
+ 
++	/* A normal descriptor frame must fit one RX buffer, slack included */
++	if (priv->hw->desc == &ndesc_ops)
++		len += stmmac_ndesc_rx_slack(priv);
++
+ 	/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
+ 	bfsize = stmmac_set_16kib_bfsize(priv, len);
+ 	if (bfsize < 0)
