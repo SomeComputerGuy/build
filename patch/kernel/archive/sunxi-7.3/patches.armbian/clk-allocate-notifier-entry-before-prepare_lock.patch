@@ -1,0 +1,99 @@
+From 2e8a93e29330076972d3e2ea81ce22c4015c9ce1 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 18:42:06 +0000
+Subject: clk: allocate notifier entry before taking prepare_lock
+
+clk_notifier_register() allocates the clk_notifier and initializes its
+SRCU head (also GFP_KERNEL allocations) while holding prepare_lock, so
+fs reclaim can be entered under prepare_lock.
+
+prepare_lock is taken on I/O paths, e.g. clk_get_rate() from an SPI
+transfer under the controller io_mutex, itself under the MTD block
+locks that an elevator switch waits on via SRCU. Entering reclaim
+there closes a circular-locking cycle against the fs_reclaim ->
+q_usage_counter ordering taught in blk_alloc_queue() when a queue
+freeze then takes elevator_lock.
+
+Allocate and initialize the entry before taking prepare_lock, link it
+only if the clk has no entry yet, and free the speculative entry after
+dropping the lock when it does.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Assisted-by: Claude
+---
+ drivers/clk/clk.c | 43 ++++++++++++++++++++++++++++---------------
+ 1 file changed, 28 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+index 4d2cc86bfbeb..97f2dbbb428c 100644
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -4904,37 +4904,50 @@ void __clk_put(struct clk *clk)
+  */
+ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
+ {
+-	struct clk_notifier *cn;
+-	int ret = -ENOMEM;
++	struct clk_notifier *cn, *found = NULL, *iter;
++	int ret;
+ 
+ 	if (!clk || !nb)
+ 		return -EINVAL;
+ 
+-	clk_prepare_lock();
+-
+-	/* search the list of notifiers for this clk */
+-	list_for_each_entry(cn, &clk_notifier_list, node)
+-		if (cn->clk == clk)
+-			goto found;
+-
+-	/* if clk wasn't in the notifier list, allocate new clk_notifier */
++	/*
++	 * Allocate and initialize before taking prepare_lock: the
++	 * allocation and SRCU init may enter fs reclaim, which must not
++	 * happen while prepare_lock is held.
++	 */
+ 	cn = kzalloc_obj(*cn);
+ 	if (!cn)
+-		goto out;
++		return -ENOMEM;
+ 
+ 	cn->clk = clk;
+ 	srcu_init_notifier_head(&cn->notifier_head);
+ 
+-	list_add(&cn->node, &clk_notifier_list);
++	clk_prepare_lock();
+ 
+-found:
+-	ret = srcu_notifier_chain_register(&cn->notifier_head, nb);
++	/* search the list of notifiers for this clk */
++	list_for_each_entry(iter, &clk_notifier_list, node) {
++		if (iter->clk == clk) {
++			found = iter;
++			break;
++		}
++	}
++
++	if (!found) {
++		found = cn;
++		list_add(&found->node, &clk_notifier_list);
++	}
++
++	ret = srcu_notifier_chain_register(&found->notifier_head, nb);
+ 
+ 	clk->core->notifier_count++;
+ 
+-out:
+ 	clk_prepare_unlock();
+ 
++	if (found != cn) {
++		srcu_cleanup_notifier_head(&cn->notifier_head);
++		kfree(cn);
++	}
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(clk_notifier_register);
+-- 
+2.55.0
+
