@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:01:51 +0000
+Subject: wireless: uwe5622: power the chip down when the WLAN
+ probe fails
+
+sprdwl_probe() powered the chip up with start_marlin() but its error paths returned without stopping it, leaving the WLAN power bit set with no driver bound. If the reprobe retry fails as well, the chip stayed powered until the next reset or reboot.
+
+Call stop_marlin(MARLIN_WIFI) on the probe error path.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/net/wireless/uwe5622/unisocwifi/wl_core.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c b/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
++++ b/drivers/net/wireless/uwe5622/unisocwifi/wl_core.c
+@@ -725,6 +725,7 @@ err_if_init:
+ err_core_create:
+ 	kfree(intf);
+ err:
++	stop_marlin(MARLIN_WIFI);
+ 	return ret;
+ }
+ 
+-- 
+2.55.0
+

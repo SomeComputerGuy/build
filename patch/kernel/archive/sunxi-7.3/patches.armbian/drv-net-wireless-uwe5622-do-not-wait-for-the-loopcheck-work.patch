@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:01:51 +0000
+Subject: wireless: uwe5622: do not wait for the loopcheck work in
+ stop_loopcheck()
+
+After a missed ack the loopcheck work calls stop_loopcheck() and then the CP2 reset, which waits for the power lock. If a power-off of the last subsystem runs in between, it holds the power lock, clears OPEN in stop_loopcheck() and waits in cancel_delayed_work_sync() for that work: a deadlock.
+
+Do not wait for the work; it ends by itself once OPEN is clear, and loopcheck_deinit() drains the queue.
+
+Upstream: to be submitted to https://github.com/armbian/uwe5622
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/loopcheck.c
+@@ -218,11 +218,11 @@ void stop_loopcheck(void)
+ 	WCN_INFO("%s\n", __func__);
+ 	complete_all(&loopcheck.completion);
+ 	/*
+-	 * The work stops loopcheck itself when an ack is missing, directly
+-	 * and through the CP2 reset; it must not wait for its own end.
++	 * Do not wait for the work: it may be in the CP2 reset, waiting for
++	 * the power lock the caller holds. It ends by itself once OPEN is
++	 * clear, and loopcheck_deinit() drains the queue.
+ 	 */
+-	if (current_work() != &loopcheck.work.work)
+-		cancel_delayed_work_sync(&loopcheck.work);
++	cancel_delayed_work(&loopcheck.work);
+ }
+ 
+ void complete_kernel_loopcheck(void)
+-- 
+2.55.0
+
