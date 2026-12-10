@@ -1,0 +1,25 @@
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -223,6 +223,10 @@
+ 		.de2_fmt = SUN8I_MIXER_FBFMT_ARGB2101010,
+ 	},
+ 	{
++		.drm_fmt = DRM_FORMAT_XBGR2101010,
++		.de2_fmt = SUN8I_MIXER_FBFMT_ABGR2101010,
++	},
++	{
+ 		.drm_fmt = DRM_FORMAT_ABGR2101010,
+ 		.de2_fmt = SUN8I_MIXER_FBFMT_ABGR2101010,
+ 	},
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -466,6 +466,7 @@
+ 	DRM_FORMAT_RGBX8888,
+ 	DRM_FORMAT_XBGR8888,
+ 	DRM_FORMAT_XRGB2101010,
++	DRM_FORMAT_XBGR2101010,
+ 	DRM_FORMAT_XRGB8888,
+ 
+ 	DRM_FORMAT_NV16,
