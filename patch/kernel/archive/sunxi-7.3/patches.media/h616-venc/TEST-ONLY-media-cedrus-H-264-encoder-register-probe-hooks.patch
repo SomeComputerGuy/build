@@ -1,20 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 13 Nov 2026 20:30:00 +0000
+Date: Thu, 10 Dec 2026 07:15:00 +0000
 Subject: TEST ONLY: media: cedrus: H.264 encoder register probe hooks
 
 Module parameters, off by default, to look for the 8x8 transform
 switch of the H616 encoder: test_enc_pps_8x8 keeps
 transform_8x8_mode_flag in a high profile PPS, test_enc_reg and
-test_enc_xor flip bits of encoder/ISP registers before each picture
-starts, test_enc_base and test_enc_seen read the values back,
-test_enc_ver reads the VE version registers 0xe0, 0xe4 and 0xf0 at
-each picture setup. Not for the image.
+test_enc_xor flip bits of VE top-level, ISP or encoder registers
+before each picture starts, test_enc_trig_xor flips bits of the
+start trigger and test_enc_treg/test_enc_txor flip INT_EN after
+trigger() writes it, test_enc_base/test_enc_seen and
+test_enc_tbase/test_enc_tseen read the values back, test_enc_ver
+reads the VE version registers 0xe0, 0xe4 and 0xf0 at each picture
+setup. Not for the image.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c | 62 +++++++++++++++++++++-
- 1 file changed, 60 insertions(+), 2 deletions(-)
+ drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c | 116 ++++++++++++++++++++-
+ 1 file changed, 113 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c
@@ -27,18 +30,22 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
  #include <linux/sizes.h>
  #include <linux/types.h>
  #include <linux/videodev2.h>
-@@ -165,6 +166,60 @@
+@@ -165,6 +166,109 @@ static const struct v4l2_h264_enc_rbsp_ops cedrus_enc_h264_rbsp_ops = {
  	.align		= cedrus_enc_h264_rbsp_align,
  };
  
 +/*
 + * TEST ONLY: register probe. test_enc_pps_8x8 keeps transform_8x8_mode_flag
-+ * in a high profile PPS; test_enc_reg/test_enc_xor flip bits of encoder or
-+ * ISP registers (0xa00-0xbfc) after the setup of each picture, before the
-+ * start; test_enc_base/test_enc_seen read back the last picture's values
-+ * before and after. Register 0 is ignored. test_enc_ver reads the VE
-+ * version registers 0xe0, 0xe4 and 0xf0 at each picture setup, while the
-+ * engine is clocked. Not for the image.
++ * in a high profile PPS; test_enc_reg/test_enc_xor flip bits of VE top-level
++ * (0x000-0x0fc, except VE_RESET), ISP or encoder registers (0xa00-0xbfc)
++ * after the setup of each picture, before the start; test_enc_treg/
++ * test_enc_txor do the same in trigger(), after INT_EN is written and
++ * before STARTTRIG (for 0xb14, which the trigger writes), and
++ * test_enc_trig_xor flips bits of the STARTTRIG value itself (0xb18);
++ * test_enc_base/test_enc_seen and test_enc_tbase/test_enc_tseen read the
++ * values back. Register 0 is ignored. test_enc_ver reads the VE version
++ * registers 0xe0, 0xe4 and 0xf0 at each picture setup, while the engine
++ * is clocked. Not for the image.
 + */
 +#define TEST_ENC_REGS	8
 +static bool test_enc_pps_8x8;
@@ -58,6 +65,30 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
 +static unsigned int test_enc_ver[3];
 +static unsigned int test_enc_ver_n;
 +module_param_array(test_enc_ver, uint, &test_enc_ver_n, 0444);
++static unsigned int test_enc_trig_xor;
++module_param(test_enc_trig_xor, uint, 0644);
++#define TEST_ENC_TREGS	4
++static unsigned int test_enc_treg[TEST_ENC_TREGS];
++static unsigned int test_enc_treg_n;
++module_param_array(test_enc_treg, uint, &test_enc_treg_n, 0644);
++static unsigned int test_enc_txor[TEST_ENC_TREGS];
++static unsigned int test_enc_txor_n;
++module_param_array(test_enc_txor, uint, &test_enc_txor_n, 0644);
++static unsigned int test_enc_tbase[TEST_ENC_TREGS];
++static unsigned int test_enc_tbase_n;
++module_param_array(test_enc_tbase, uint, &test_enc_tbase_n, 0444);
++static unsigned int test_enc_tseen[TEST_ENC_TREGS];
++static unsigned int test_enc_tseen_n;
++module_param_array(test_enc_tseen, uint, &test_enc_tseen_n, 0444);
++
++static bool cedrus_enc_h264_test_ok(u32 reg)
++{
++	if (reg & 3 || reg == VE_RESET)
++		return false;
++	if (reg < 0x100)
++		return true;
++	return reg >= 0xa00 && reg <= 0xbfc;
++}
 +
 +static void cedrus_enc_h264_test_regs(struct cedrus_dev *dev)
 +{
@@ -74,7 +105,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
 +
 +		test_enc_base[i] = 0;
 +		test_enc_seen[i] = 0;
-+		if (reg < 0xa00 || reg > 0xbfc || reg & 3)
++		if (!cedrus_enc_h264_test_ok(reg))
 +			continue;
 +
 +		test_enc_base[i] = cedrus_read(dev, reg);
@@ -85,10 +116,31 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
 +	test_enc_seen_n = n;
 +}
 +
++static void cedrus_enc_h264_test_trigger(struct cedrus_dev *dev)
++{
++	unsigned int i, n = min_t(unsigned int, test_enc_treg_n, TEST_ENC_TREGS);
++
++	for (i = 0; i < n; i++) {
++		u32 reg = test_enc_treg[i];
++		u32 xor = i < test_enc_txor_n ? test_enc_txor[i] : 0;
++
++		test_enc_tbase[i] = 0;
++		test_enc_tseen[i] = 0;
++		if (!cedrus_enc_h264_test_ok(reg))
++			continue;
++
++		test_enc_tbase[i] = cedrus_read(dev, reg);
++		cedrus_write(dev, reg, test_enc_tbase[i] ^ xor);
++		test_enc_tseen[i] = cedrus_read(dev, reg);
++	}
++	test_enc_tbase_n = n;
++	test_enc_tseen_n = n;
++}
++
  /* Encode core operations */
  
  static int cedrus_enc_h264_state_constrain(struct v4l2_h264_enc *enc,
-@@ -215,8 +270,9 @@
+@@ -215,8 +319,9 @@ static int cedrus_enc_h264_state_constrain(struct v4l2_h264_enc *enc,
  	if (sps->profile_idc == 66)
  		pps->flags &= ~V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE;
  
@@ -100,7 +152,7 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
  
  	/* The deblocking filter is set per slice (PARA0). */
  	pps->flags |= V4L2_H264_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT;
-@@ -844,6 +900,8 @@
+@@ -850,6 +955,8 @@ static int cedrus_enc_h264_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	cedrus_write(dev, VE_ENC_AVC_OVERTIME_MB, 0);
  	cedrus_write(dev, VE_ENC_AVC_ME_INFO, 0);
  
@@ -109,6 +161,19 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.c b/drivers/stag
  	return 0;
  }
  
+@@ -862,9 +969,12 @@ static void cedrus_enc_h264_trigger(struct cedrus_ctx *ctx)
+ 		     VE_ENC_AVC_INT_EN_STALL |
+ 		     VE_ENC_AVC_INT_EN_FINISH);
+ 
++	cedrus_enc_h264_test_trigger(dev);
++
+ 	cedrus_write(dev, VE_ENC_AVC_STARTTRIG,
+ 		     VE_ENC_AVC_STARTTRIG_ENCODE_MODE_H264 |
+-		     VE_ENC_AVC_STARTTRIG_TYPE_ENC_START);
++		     (VE_ENC_AVC_STARTTRIG_TYPE_ENC_START ^
++		      test_enc_trig_xor));
+ }
+ 
+ static enum cedrus_irq_status cedrus_enc_h264_irq_status(struct cedrus_ctx *ctx)
 -- 
 2.47.3
-
