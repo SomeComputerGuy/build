@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 4 Dec 2026 10:32:14 +0000
-Subject: [PATCH 2/3] media: v4l2-jpeg: check the segment length for 16-bit
+Subject: [PATCH 2/5] media: v4l2-jpeg: check the segment length for 16-bit
  quantization tables
 
 The table loop only makes sure that 65 bytes are left in the segment,
@@ -9,6 +9,7 @@ but a table with 16-bit elements takes 129. Such a table at the end of
 a short segment is read past the end of the segment.
 
 Fixes: 50733b5b9102 ("media: add v4l2 JPEG helpers")
+Reviewed-by: Philipp Zabel <p.zabel@pengutronix.de>
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/media/v4l2-core/v4l2-jpeg.c | 3 +++

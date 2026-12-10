@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 07:52:48 +0000
+Subject: [PATCH 5/5] media: v4l2-jpeg: reject Adobe APP14 segments shorter
+ than 14 bytes
+
+In an Adobe segment the rest of the segment is lp - 2 - 11 - 1 bytes
+(the count corrected by 41959c4f973b). For lp < 14 that count is
+negative, and jpeg_skip() moves the stream backwards. Return -EINVAL
+instead.
+
+Fixes: b8035f7988a8 ("media: Add parsing for APP14 data segment in jpeg helpers")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/media/v4l2-core/v4l2-jpeg.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/v4l2-core/v4l2-jpeg.c b/drivers/media/v4l2-core/v4l2-jpeg.c
+index a2fda127026c..e64e8674e025 100644
+--- a/drivers/media/v4l2-core/v4l2-jpeg.c
++++ b/drivers/media/v4l2-core/v4l2-jpeg.c
+@@ -598,6 +598,9 @@ static int jpeg_parse_app14_data(struct jpeg_stream *stream,
+ 
+ 	/* skip the rest of the segment, this ensures at least it is complete */
+ 	skip = lp - 2 - 11 - 1;
++	if (skip < 0)
++		return -EINVAL;
++
+ 	return jpeg_skip(stream, skip);
+ }
+ 
