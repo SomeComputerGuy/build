@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 02 Dec 2026 00:16:52 +0000
+Subject: [PATCH] net: stmmac: dwmac-sun8i: send pause frames with 4 KiB of RX FIFO left
+
+After the RX FIFO level crosses ACT, the FIFO still takes the rest of
+the board's TX frame in progress (the PAUSE waits for it), the PAUSE, the
+link partner's frame in progress and its reaction time: 3.3 KB at MTU 1500
+and 1 Gbit/s, more than the 2 KiB left at ACT = full minus 2 KB. Use the
+largest reserve the field encodes, full minus 4 KB (H616 UM 6.5.10).
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index b4f9917..d1b262b 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+@@ -239,7 +239,6 @@ static const struct emac_variant emac_variant_h6 = {
+ #define EMAC_RX_SF_MIN_FREE	4096
+ #define EMAC_RX_FLOW_CTL_TH_ACT	GENMASK(21, 20)
+ #define EMAC_RX_FLOW_CTL_TH_DEACT	GENMASK(23, 22)
+-#define EMAC_RX_FLOW_CTL_TH_2K	0x1
+ #define EMAC_RX_FLOW_CTL_TH_4K	0x3
+ #define EMAC_RX_FIFO_FLOW_CTL	BIT(24)
+ #define EMAC_RX_DMA_EN  BIT(30)
+@@ -677,7 +676,7 @@ static void sun8i_dwmac_dma_operation_mode_rx(struct stmmac_priv *priv,
+ 
+ 	v &= ~(EMAC_RX_FLOW_CTL_TH_ACT | EMAC_RX_FLOW_CTL_TH_DEACT);
+ 	v |= EMAC_RX_FIFO_FLOW_CTL |
+-	     FIELD_PREP(EMAC_RX_FLOW_CTL_TH_ACT, EMAC_RX_FLOW_CTL_TH_2K) |
++	     FIELD_PREP(EMAC_RX_FLOW_CTL_TH_ACT, EMAC_RX_FLOW_CTL_TH_4K) |
+ 	     FIELD_PREP(EMAC_RX_FLOW_CTL_TH_DEACT, EMAC_RX_FLOW_CTL_TH_4K);
+ 
+ 	writel(v, ioaddr + EMAC_RX_CTL1);
+-- 
+Armbian
