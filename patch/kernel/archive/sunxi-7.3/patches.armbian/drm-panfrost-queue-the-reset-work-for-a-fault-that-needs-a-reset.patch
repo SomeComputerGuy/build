@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 4 Dec 2026 10:34:40 +0000
+Subject: [PATCH] drm/panfrost: Queue the reset work for a fault that needs a
+ reset
+
+panfrost_job_handle_err() signals the fence of the faulted job and then
+calls drm_sched_fault(). The timeout handler returns at once for a
+signalled fence, and is not called at all once the job is off the
+pending list. The reset does not run and reset.pending stays set, so
+later jobs are not started until one of them times out and is blamed.
+
+Queue the reset work instead.
+
+Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=2
+Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=16
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+v6: new (Sashiko on v5 02/17 and 16/17). Not reproduced on Mali-G31:
+the fault path is gated on HW_ISSUE_TTRX_3076, unreachable there.
+The c156 regression (j469, PF-LONG/PF-MIX PASS) does not exercise
+it. W=1 clean on panfrost_job.o.
+---
+ drivers/gpu/drm/panfrost/panfrost_job.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index db71da3..87c09a0 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -536,10 +536,8 @@ static void panfrost_job_handle_err(struct panfrost_device *pfdev,
+ 
+ 	pm_runtime_put_autosuspend(pfdev->base.dev);
+ 
+-	if (panfrost_exception_needs_reset(pfdev, js_status)) {
+-		atomic_set(&pfdev->reset.pending, 1);
+-		drm_sched_fault(&pfdev->js->queue[js].sched);
+-	}
++	if (panfrost_exception_needs_reset(pfdev, js_status))
++		panfrost_device_schedule_reset(pfdev);
+ }
+ 
+ static void panfrost_jm_handle_done(struct panfrost_device *pfdev,
