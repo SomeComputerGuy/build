@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 05:40:00 +0000
+Subject: [PATCH] drm/bridge: dw-hdmi-cec: wait for the transmitter to finish
+ before reporting or retrying
+
+The transmitter clears CEC_CTRL_START when an attempt ends, but the
+interrupt for a failed attempt can arrive while the bit is still set.
+Reporting the error at once makes the core retry at once, and starting
+the next attempt while the bit is set makes the hardware raise
+CEC_STAT_ERROR_INIT again immediately. On an Orange Pi Zero2 (H616) a
+batch of queued transmits then ended with CEC_TX_STATUS_ERROR, all
+retries spent within about 0.2ms without a frame on the wire.
+
+Wait for the bit to clear before reporting the attempt in the IRQ
+thread and before loading the next frame, as the vendor driver does
+by polling the send bit before reading the status and retrying.
+
+Fixes: a616e63c56ef ("drm/bridge: dw-hdmi: add cec driver")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
+index 881185c..9967207 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
+@@ -4,6 +4,7 @@
+  *
+  * Copyright (C) 2015-2017 Russell King.
+  */
++#include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
+@@ -77,6 +78,25 @@ static u8 dw_hdmi_read(struct dw_hdmi_cec *cec, int offset)
+ 	return cec->ops->read(cec->hdmi, offset);
+ }
+ 
++/*
++ * The transmitter clears CEC_CTRL_START when an attempt ends. Report
++ * the result and start the next attempt only after that bit is clear:
++ * starting again while it is set makes the hardware raise
++ * CEC_STAT_ERROR_INIT at once, so the core burns all retries without
++ * putting a frame on the wire. The vendor driver polls the same bit
++ * before reading the status and retrying.
++ */
++static void dw_hdmi_cec_wait_send_clear(struct dw_hdmi_cec *cec)
++{
++	unsigned int i;
++
++	for (i = 0; i < 500; i++) {
++		if (!(dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START))
++			return;
++		usleep_range(1000, 2000);
++	}
++}
++
+ static int dw_hdmi_cec_log_addr(struct cec_adapter *adap, u8 logical_addr)
+ {
+ 	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
+@@ -111,6 +131,8 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
+ 		break;
+ 	}
+ 
++	dw_hdmi_cec_wait_send_clear(cec);
++
+ 	for (i = 0; i < msg->len; i++)
+ 		dw_hdmi_write(cec, msg->msg[i], HDMI_CEC_TX_DATA0 + i);
+ 
+@@ -165,6 +187,7 @@ static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
+ 
+ 	if (cec->tx_done) {
+ 		cec->tx_done = false;
++		dw_hdmi_cec_wait_send_clear(cec);
+ 		cec_transmit_attempt_done(adap, cec->tx_status);
+ 	}
+ 	if (cec->rx_done) {
