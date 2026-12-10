@@ -4,21 +4,29 @@ Date: Thu, 10 Dec 2026 10:40:52 +0000
 Subject: [PATCH] vt: cancel a pending SAK work when its console is deallocated
 
 vc_deallocate() never cancels vc_cons[].SAK_work. SAK is only queued
-for the foreground console, so switching away, VT_DISALLOCATE and
-re-allocating can run while the work is still queued; vc_SAK() then
-acts on the new incarnation of the console.
+for the foreground console. Switch away, VT_DISALLOCATE and
+re-allocate can run while the work is still queued. vc_SAK() re-reads
+vc_con->d under console_lock, so the queued SAK then acts on the new
+incarnation of the console.
 
-The init-once half of mainline fix 0fe6417feee5 ("vt: initialise the
-SAK work of every console once") is already in this tree (336292cdb);
-this is its remaining delta. SAK_work lives in the static vc_cons[]
-array, not in vc_data, and vc_SAK() re-reads vc_cons[].d under
-console_lock and copes with it being NULL. Cancel a still-pending SAK
-in vc_deallocate() with the asynchronous cancel_work(): the _sync
-form would deadlock against a running vc_SAK() blocked on
-console_lock.
+Cancel a still-pending SAK in vc_deallocate(), before ->d is cleared.
+Use cancel_work(), not cancel_work_sync(): a running vc_SAK() waits
+for console_lock, which the deallocation caller holds, so the _sync
+form would deadlock. A running SAK is not cancelled; it then
+re-reads ->d under console_lock (NULL after deallocation, the new
+vc_data after re-allocation).
+
+This complements Jiayi Zhang's in-flight "vt: drop console_lock
+before calling __do_SAK() in vc_SAK()" (v2). With that patch a
+running SAK holds a tty reference, so vt_disallocate() returns -EBUSY
+until vc_SAK() finishes; a merely queued SAK is dropped here. The
+two patches touch different files and apply in any order.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+Verified on 7.3.7: applies and builds alone and on top of Jiayi
+Zhang v2 (vt_ioctl.c). Board run of the VT-SAK/VT-RACE legs on the
+cumulative kernel with this patch is packaged (job w1vt-vt), pending.
  drivers/tty/vt/vt.c | 7 +++++++
  1 file changed, 7 insertions(+)
 
