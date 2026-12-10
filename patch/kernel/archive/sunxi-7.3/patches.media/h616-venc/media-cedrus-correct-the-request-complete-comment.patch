@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 07:40:00 +0000
+Subject: media: cedrus: correct the request-complete comment
+
+The encode core copies the request parameters and adapts its own
+copy, so completing the request writes back the values userspace
+set, not the adapted ones.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_enc.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -1069,8 +1069,8 @@ void cedrus_enc_device_run(struct cedrus_ctx *ctx)
+ 				    "Failed to setup encoding job: %d\n", error);
+ 
+ 	/*
+-	 * Complete the request's controls: the core wrote the parameters it
+-	 * adapted back to them.
++	 * Complete the request's controls. The core adapts its own copy of
++	 * the parameters, so the request keeps the values userspace set.
+ 	 */
+ 	if (src_req)
+ 		v4l2_ctrl_request_complete(src_req, &ctx->hdl);
+-- 
+2.47.3
