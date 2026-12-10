@@ -1,12 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 07:52:41 +0000
-Subject: [PATCH 4/5] media: v4l2-jpeg: reject APP14 segments shorter than two
+Subject: [PATCH 4/6] media: v4l2-jpeg: reject APP14 segments shorter than two
  bytes
 
-The non-Adobe path skips lp - 2 bytes (251c0ea6efd3). For lp < 2
-that count is negative, and jpeg_skip() moves the stream backwards.
-Return -EINVAL instead.
+In an APP14 segment without the Adobe identifier a length below 2 makes
+the skip count lp - 2 negative. jpeg_skip() then moves the stream
+backwards and returns 0, so the malformed segment is accepted. Return
+-EINVAL, as jpeg_skip_segment() does.
 
 Fixes: 251c0ea6efd3 ("media: v4l2-jpeg: ignore the unknown APP14 marker")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>

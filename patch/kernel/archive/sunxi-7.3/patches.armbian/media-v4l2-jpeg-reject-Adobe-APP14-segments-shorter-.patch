@@ -1,13 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 07:52:48 +0000
-Subject: [PATCH 5/5] media: v4l2-jpeg: reject Adobe APP14 segments shorter
+Subject: [PATCH 5/6] media: v4l2-jpeg: reject Adobe APP14 segments shorter
  than 14 bytes
 
-In an Adobe segment the rest of the segment is lp - 2 - 11 - 1 bytes
-(the count corrected by 41959c4f973b). For lp < 14 that count is
-negative, and jpeg_skip() moves the stream backwards. Return -EINVAL
-instead.
+An Adobe APP14 segment with a length below 14 ends before the transform
+flag. The flag is then read from the bytes after the segment, the skip
+count lp - 2 - 11 - 1 is negative and jpeg_skip() moves the stream
+backwards, so parsing goes on with a wrong app14_tf. Return -EINVAL.
+
+This depends on commit 41959c4f973b ("media: v4l2-jpeg: correct the skip
+count in jpeg_parse_app14_data"), which changed the count.
 
 Fixes: b8035f7988a8 ("media: Add parsing for APP14 data segment in jpeg helpers")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
