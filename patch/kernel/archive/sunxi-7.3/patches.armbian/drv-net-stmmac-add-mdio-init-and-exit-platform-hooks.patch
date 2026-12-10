@@ -1,0 +1,70 @@
+From 8e6b1d3194a4dc65caf5ae3e05f680b22ad02262 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 28 Nov 2026 17:37:04 +0000
+Subject: [PATCH 5/6] net: stmmac: Add MDIO init and exit platform hooks
+
+A glue driver that adds devices on top of the stmmac MDIO bus, such as
+an MDIO mux, can only do so after stmmac_dvr_probe() has registered the
+netdev.
+
+Add mdio_init(), called once the bus is registered, and mdio_exit(),
+called before it is unregistered.
+
+Suggested-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Tested-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Reviewed-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Link: https://patch.msgid.link/20261128-sun8i-emac-mux-uaf-v5-5-0869f2ccdb8b@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/ethernet/stmicro/stmmac/stmmac_mdio.c | 11 +++++++++++
+ include/linux/stmmac.h                            |  3 +++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/net/ethernet/stmicro/stmmac/stmmac_mdio.c b/drivers/net/ethernet/stmicro/stmmac/stmmac_mdio.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_mdio.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_mdio.c
+@@ -707,8 +707,16 @@ int stmmac_mdio_register(struct net_device *ndev)
+ bus_register_done:
+ 	priv->mii = new_bus;
+ 
++	if (priv->plat->mdio_init) {
++		err = priv->plat->mdio_init(priv);
++		if (err)
++			goto mdio_init_fail;
++	}
++
+ 	return 0;
+ 
++mdio_init_fail:
++	priv->mii = NULL;
+ no_phy_found:
+ 	mdiobus_unregister(new_bus);
+ bus_register_fail:
+@@ -728,6 +736,9 @@ int stmmac_mdio_unregister(struct net_device *ndev)
+ 	if (!priv->mii)
+ 		return 0;
+ 
++	if (priv->plat->mdio_exit)
++		priv->plat->mdio_exit(priv);
++
+ 	mdiobus_unregister(priv->mii);
+ 	priv->mii->priv = NULL;
+ 	mdiobus_free(priv->mii);
+diff --git a/include/linux/stmmac.h b/include/linux/stmmac.h
+index 111111111111..222222222222 100644
+--- a/include/linux/stmmac.h
++++ b/include/linux/stmmac.h
+@@ -295,6 +295,9 @@ struct plat_stmmacenet_data {
+ 	int (*crosststamp)(ktime_t *device, struct system_counterval_t *system,
+ 			   void *ctx);
+ 	void (*dump_debug_regs)(void *priv);
++	/* Run while the MDIO bus is registered and the MAC is out of reset */
++	int (*mdio_init)(struct stmmac_priv *priv);
++	void (*mdio_exit)(struct stmmac_priv *priv);
+ 	int (*pcs_init)(struct stmmac_priv *priv);
+ 	void (*pcs_exit)(struct stmmac_priv *priv);
+ 	struct phylink_pcs *(*select_pcs)(struct stmmac_priv *priv,
+-- 
+2.55.0
