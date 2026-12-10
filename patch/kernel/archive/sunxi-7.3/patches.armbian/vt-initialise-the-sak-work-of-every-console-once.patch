@@ -3,18 +3,36 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 4 Dec 2026 10:41:43 +0000
 Subject: [PATCH] vt: initialise the SAK work of every console once
 
-vc_allocate() calls INIT_WORK() on vc_cons[].SAK_work each time a
-console is allocated. vc_deallocate() does not cancel the work, so a
-SAK that is still queued when its console is deallocated and allocated
-again has its work item initialised while it is on the workqueue list.
+vc_allocate() calls INIT_WORK() on vc_cons[].SAK_work on every
+allocation. vc_deallocate() does not cancel the work. A SAK that is
+still queued at deallocation has its work item initialised again at
+re-allocation, while it is on the workqueue list.
 
-The work lives in the static vc_cons[] and vc_SAK() copes with a
-console that is gone. Initialise all of them in con_init() and nowhere
-else.
+SAK is only queued for the foreground console. Switch console,
+VT_DISALLOCATE the old console and allocate it again while the SAK
+is queued to reach this.
 
-Fixes: c2c88f109eeb ("[PATCH] Initialise SAK member for each virtual console to prevent oops")
+SAK_work lives in the static vc_cons[] array. Biederman meant to
+initialise it once when the structure is set up (7f1f86a0d04e). Walle
+added the per-allocation INIT_WORK() in vc_allocate() because the
+con_init() loop covered only MIN_NR_CONSOLES (c2c88f109eeb).
+Biederman acked that commit and expected con_init() to cover all
+consoles.
+
+Initialise every SAK_work in con_init() and nowhere else. Remove
+both per-allocation INIT_WORK() sites. A follow-up patch cancels a
+pending SAK in vc_deallocate().
+
+Fixes: c2c88f109eeb ("[PATCH] Initialise SAK member for each virtual
+	console to prevent oops")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+Tested on Orange Pi Zero 2 (c155, 7.3.7): VT-SAK 20/20 sleepers
+killed, VT-RACE 200/200 dealloc+realloc cycles, no bad dmesg lines.
+Lore dup search (SAK_work, vc_SAK, INIT_WORK): no duplicate.
+Complementary in-flight work by Jiayi Zhang drops console_lock in
+vc_SAK() (v2); its changelog names this same re-allocation hazard.
+This series applies and builds on top of it.
  drivers/tty/vt/vt.c | 5 +++--
  1 file changed, 3 insertions(+), 2 deletions(-)
 
