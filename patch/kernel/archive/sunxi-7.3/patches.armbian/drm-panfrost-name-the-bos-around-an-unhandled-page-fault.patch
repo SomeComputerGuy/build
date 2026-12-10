@@ -1,4 +1,4 @@
-From a461e1ea1b7cb0c20656577c2939e47c425903e4 Mon Sep 17 00:00:00 2001
+From 0ce07b252b0875e8e0bd352e9fdb6f1e1ada8e56 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 10 Nov 2026 05:00:27 +0000
 Subject: [PATCH] drm/panfrost: Name the BOs around an unhandled page fault
@@ -11,7 +11,12 @@ bytes). For an OpenCL image read on a Mali-G31 it showed the texture
 unit reading past the end of a 96-bit-per-texel texture.
 
 Heap growth faults that are handled print nothing new. A heap fault
-that fails to map is unhandled and prints its BO as inside.
+that fails to map is unhandled and prints its BO as inside. For
+example, a fault in a hole between two BOs prints both neighbours
+(measured on a Mali-G31):
+
+  fault bo: below: VA [0x2001000-0x2002000), fault at end+0x100, noexec, label ""
+  fault bo: above: VA [0x2003000-0x2004000), fault at start-0xf00, noexec, label ""
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---

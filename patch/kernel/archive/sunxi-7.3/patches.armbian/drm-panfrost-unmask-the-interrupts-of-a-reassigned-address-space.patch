@@ -1,8 +1,10 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 8802676550ca3099f4fe1ba0d8cd55a068c6fe87 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 4 Dec 2026 10:34:12 +0000
+Date: Thu, 10 Dec 2026 09:20:00 +0000
 Subject: [PATCH] drm/panfrost: Unmask the interrupts of a reassigned address
  space
+
+Found by Sashiko's review of v1.
 
 An AS with an unhandled fault stays in as_faulty_mask when its context
 is released or when it is reclaimed from the LRU list. The context that
@@ -12,8 +14,6 @@ hangs the job until the scheduler timeout.
 Clear and unmask the AS on this path as well.
 
 Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
-Reported-by: Sashiko <sashiko-bot@kernel.org>
-Closes: https://lore.kernel.org/all/20261121-panfrost-mmu-as-mask-v1-1-13ffb84d5562@gmail.com
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
