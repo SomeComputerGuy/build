@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 09:34:41 +0000
+Subject: [PATCH] drm/panfrost: Hold the reservation lock across the sg walk in panfrost_gem_sync()
+
+drm_gem_shmem_get_pages_sgt() drops the reservation lock before
+returning, but this function then walks the sg table unlocked. The
+shrinker purge, which takes the lock with trylock, frees the cached
+sg table, so the walk can dereference freed memory.
+
+Hold the lock across the walk, using the locked getter.
+
+Found by Sashiko. Not reproduced on a Mali-G31 (needs a purge racing
+PANFROST_SYNC_BO).
+
+Fixes: 7be45f548976 ("drm/panfrost: Add a PANFROST_SYNC_BO ioctl")
+Cc: stable@vger.kernel.org
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=3
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+v6: new (Sashiko on v5 03/17, High).
+---
+ drivers/gpu/drm/panfrost/panfrost_gem.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gem.c b/drivers/gpu/drm/panfrost/panfrost_gem.c
+index 8067c5533..0f0ace617 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gem.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gem.c
+@@ -560,6 +560,7 @@ panfrost_gem_sync(struct drm_gem_object *obj, u32 type, u32 offset, u32 size)
+ 	struct sg_table *sgt;
+ 	struct scatterlist *sgl;
+ 	unsigned int count;
++	int ret;
+ 
+ 	/* Make sure the range is in bounds. */
+ 	if (offset + size < offset || offset + size > shmem->base.size)
+@@ -589,9 +590,16 @@ panfrost_gem_sync(struct drm_gem_object *obj, u32 type, u32 offset, u32 size)
+ 	if (size == 0)
+ 		return 0;
+ 
+-	sgt = drm_gem_shmem_get_pages_sgt(shmem);
+-	if (IS_ERR(sgt))
+-		return PTR_ERR(sgt);
++	ret = dma_resv_lock_interruptible(obj->resv, NULL);
++	if (ret)
++		return ret;
++
++	sgt = drm_gem_shmem_get_pages_sgt_locked(shmem);
++	if (IS_ERR(sgt)) {
++		ret = PTR_ERR(sgt);
++		dma_resv_unlock(obj->resv);
++		return ret;
++	}
+ 
+ 	for_each_sgtable_dma_sg(sgt, sgl, count) {
+ 		if (size == 0)
+@@ -635,6 +643,8 @@ panfrost_gem_sync(struct drm_gem_object *obj, u32 type, u32 offset, u32 size)
+ 			dma_sync_single_for_cpu(dev->dev, paddr, len, DMA_FROM_DEVICE);
+ 	}
+ 
++	dma_resv_unlock(obj->resv);
++
+ 	return 0;
+ }
+ 

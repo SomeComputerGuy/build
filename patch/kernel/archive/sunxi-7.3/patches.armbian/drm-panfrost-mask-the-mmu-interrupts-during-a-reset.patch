@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Subject: [PATCH] drm/panfrost: Mask the MMU interrupts during a reset
+
+panfrost_reset() masks and synchronizes the job IRQ, but not the
+MMU IRQ. The MMU thread can then be between its fault dump and
+disabling the AS while panfrost_mmu_reset() frees the AS, and go
+on to mark it faulty and disable it for the context that now owns
+it.
+
+Mask the MMU interrupts and synchronize here too, as runtime
+suspend does. The device reset clears the suspended bit again.
+
+Fixes: 1d0cab5461d7 ("drm/panfrost: Make sure job interrupts are masked before resetting")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_job.c | 1 +
+ 1 file changed, 1 insertion(+)
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 41f3dc1d9..9fa399aaf 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -707,6 +707,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+ 	 * interrupted during our reset.
+ 	 */
+ 	panfrost_jm_suspend_irq(pfdev);
++	panfrost_mmu_suspend_irq(pfdev);
+ 
+ 	spin_lock(&pfdev->js->job_lock);
+ 	for (i = 0; i < NUM_JOB_SLOTS; i++) {
+-- 
+Armbian
+

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 10 Nov 2026 08:32:38 +0000
+Subject: [PATCH] drm/panfrost: Don't take a reference on a mapping that is being freed
+
+A mapping stays in the drm_mm after its last reference is dropped, so
+a GPU fault can revive it with kref_get(). Use kref_get_unless_zero().
+Not reproduced.
+
+Fixes: bdefca2d8dc0 ("drm/panfrost: Add the panfrost_gem_mapping concept")
+Cc: stable@vger.kernel.org
+Link: https://lore.kernel.org/all/sashiko-outbox-206570@kernel.org/
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+v4: shorter commit message.
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 4a3162c..6cd1678 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -571,7 +571,13 @@ found_mmu:
+ 		    offset < (node->start + node->size)) {
+ 			mapping = drm_mm_node_to_panfrost_mapping(node);
+ 
+-			kref_get(&mapping->refcount);
++			/* The last reference to a mapping is dropped before
++			 * panfrost_gem_teardown_mapping() takes its node out
++			 * of the address space: don't revive one that is
++			 * being freed.
++			 */
++			if (!kref_get_unless_zero(&mapping->refcount))
++				mapping = NULL;
+ 			break;
+ 		}
+ 	}
+-- 
+Armbian
+
