@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 22:02:54 +0000
+Subject: [PATCH 6/6] media: v4l2-jpeg: accept 16-bit quantization tables
+ before the frame header
+
+A DQT segment normally comes before the frame header, so the precision
+passed to the quantization table parser is still the caller's initial
+value (0 with both in-tree callers), and every 16-bit table was refused.
+Accept Pq 1 while the precision is unknown, and reset it at the start
+of the parse so a reused header cannot pass a stale value.
+
+Fixes: 50733b5b9102 ("media: add v4l2 JPEG helpers")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/media/v4l2-core/v4l2-jpeg.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/v4l2-core/v4l2-jpeg.c b/drivers/media/v4l2-core/v4l2-jpeg.c
+index e64e8674e025..b2c80a1c6246 100644
+--- a/drivers/media/v4l2-core/v4l2-jpeg.c
++++ b/drivers/media/v4l2-core/v4l2-jpeg.c
+@@ -445,7 +445,7 @@ static int jpeg_parse_quantization_tables(struct jpeg_stream *stream,
+ 		 * sequential DCT with 12-bit sample precision also supports
+ 		 * 16-bit Qk values.
+ 		 */
+-		if (pq != 0 && (pq != 1 || precision != 12))
++		if (pq > 1 || (pq == 1 && precision && precision != 12))
+ 			return -EINVAL;
+ 
+ 		/* quantization table destination identifier */
+@@ -628,6 +628,7 @@ int v4l2_jpeg_parse_header(void *buf, size_t len, struct v4l2_jpeg_header *out)
+ 
+ 	out->num_dht = 0;
+ 	out->num_dqt = 0;
++	out->frame.precision = 0;
+ 
+ 	/* the first bytes must be SOI, B.2.1 High-level syntax */
+ 	if (jpeg_get_word_be(&stream) != SOI)
