@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 30 Nov 2026 22:00:00 +0000
+Subject: [PATCH] media: cedrus: h265: size the MV column buffer for the current CTB size
+
+The MV column buffer was sized from the first slice's CTB size; a later
+SPS with a smaller CTB on the same buffers needs a bigger one. Size it
+for the current CTB size on each job.
+
+Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -429,6 +429,7 @@
+ 	u32 output_pic_list_index;
+ 	u32 pic_order_cnt[2];
+ 	size_t slice_bytes;
++	size_t mv_col_buf_need;
+ 	u8 padding;
+ 	u32 bits;
+ 	int count;
+@@ -468,16 +469,26 @@
+ 		DIV_ROUND_UP(sps->pic_width_in_luma_samples, ctb_size_luma);
+ 
+ 	/* MV column buffer size and allocation. */
+-	if (!cedrus_buf->codec.h265.mv_col_buf_size) {
++	mv_col_buf_need =
++		DIV_ROUND_UP(ctx->src_fmt.width, ctb_size_luma) *
++		DIV_ROUND_UP(ctx->src_fmt.height, ctb_size_luma) *
++		CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
++	if ((size_t)cedrus_buf->codec.h265.mv_col_buf_size < mv_col_buf_need) {
++		if (cedrus_buf->codec.h265.mv_col_buf_size > 0) {
++			dma_free_attrs(dev->dev,
++				       cedrus_buf->codec.h265.mv_col_buf_size,
++				       cedrus_buf->codec.h265.mv_col_buf,
++				       cedrus_buf->codec.h265.mv_col_buf_dma,
++				       DMA_ATTR_NO_KERNEL_MAPPING);
++			cedrus_buf->codec.h265.mv_col_buf_size = 0;
++		}
++
+ 		/*
+ 		 * Each CTB requires a MV col buffer with a specific unit size.
+ 		 * Since the address is given with missing lsb bits, 1 KiB is
+ 		 * added to each buffer to ensure proper alignment.
+ 		 */
+-		cedrus_buf->codec.h265.mv_col_buf_size =
+-			DIV_ROUND_UP(ctx->src_fmt.width, ctb_size_luma) *
+-			DIV_ROUND_UP(ctx->src_fmt.height, ctb_size_luma) *
+-			CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
++		cedrus_buf->codec.h265.mv_col_buf_size = mv_col_buf_need;
+ 
+ 		/* Buffer is never accessed by CPU, so we can skip kernel mapping. */
+ 		cedrus_buf->codec.h265.mv_col_buf =

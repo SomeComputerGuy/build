@@ -4,21 +4,21 @@ Date: Mon, 30 Nov 2026 22:00:00 +0000
 Subject: [PATCH] media: cedrus: h265: reject an SPS that gives a width of 0 CTBs
 
 A picture width of 0, which is also the initial value of the control,
-or a CTB size above 64 makes the slice setup divide by 0. Fail the job.
+or a CTB size above 64 makes the slice setup divide by 0. Fail the job,
+also for a height of 0. A CTB size below 16 is not legal H.265.
 
 Fixes: d92a4a27d983 ("media: cedrus: hevc: Add support for multiple slices")
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-index 0f48f10..f91936d 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-@@ -458,6 +458,10 @@ static int cedrus_h265_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -458,6 +458,11 @@
  	log2_max_luma_coding_block_size =
  		sps->log2_min_luma_coding_block_size_minus3 + 3 +
  		sps->log2_diff_max_min_luma_coding_block_size;
-+	if (log2_max_luma_coding_block_size > 6 ||
++	if (log2_max_luma_coding_block_size < 4 ||
++	    log2_max_luma_coding_block_size > 6 ||
 +	    !sps->pic_width_in_luma_samples || !sps->pic_height_in_luma_samples)
 +		return -EINVAL;
 +
