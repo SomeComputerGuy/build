@@ -1,4 +1,4 @@
-From 1a643fc4f87ae058c9804b508d38722b5dde7145 Mon Sep 17 00:00:00 2001
+From 779f8a02a274d4b845288325e56a0d9b30fa3ada Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 12:00:00 +0000
 Subject: [PATCH] drm/panfrost: Mask the MMU interrupts during a reset
@@ -10,31 +10,37 @@ on to mark it faulty and disable it for the context that now owns
 it.
 
 Mask the MMU interrupts and synchronize here too, as runtime
-suspend does. The device reset clears the suspended bit again.
+suspend does. Only after the soft-stop below: masking earlier
+would leave a job stalled on a heap fault without the MMU thread
+to grow the heap, and it could never reach its soft-stop point.
+The device reset clears the suspended bit again.
 
 Take as_lock around the mask write and the thread's bit test, as
 for the job interrupts: a thread that tested before could
 otherwise unmask after the mask write.
 
 Fixes: 1d0cab5461d7 ("drm/panfrost: Make sure job interrupts are masked before resetting")
+Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+Not reproduced: it needs a fault dump racing panfrost_mmu_reset().
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c |  1 +
  drivers/gpu/drm/panfrost/panfrost_mmu.c | 11 ++++++-----
  2 files changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 41f3dc1d9..9fa399aaf 100644
+index 41f3dc1d9..6e037b56a 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -707,6 +707,7 @@ panfrost_reset(struct panfrost_device *pfdev,
- 	 * interrupted during our reset.
- 	 */
- 	panfrost_jm_suspend_irq(pfdev);
-+	panfrost_mmu_suspend_irq(pfdev);
+@@ -758,6 +758,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+ 	spin_unlock(&pfdev->js->job_lock);
  
- 	spin_lock(&pfdev->js->job_lock);
- 	for (i = 0; i < NUM_JOB_SLOTS; i++) {
+ 	/* Proceed with reset now. */
++	panfrost_mmu_suspend_irq(pfdev);
+ 	panfrost_device_reset(pfdev, false);
+ 
+ 	/* GPU has been reset, we can clear the reset pending bit. */
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index 92a4d2963..1a7e29abc 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
