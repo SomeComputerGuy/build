@@ -8,6 +8,12 @@ ref_idx_l0[] and ref_idx_l1[] come from userspace and index the 16
 entries of the DPB. Only the number of indices is checked, so a larger
 index reads past the decode parameters. Fail the job.
 
+Tested on an H616 (Orange Pi Zero 2) with single-slice H.265 requests
+whose P or B slice carries a reference index of 16 or 255: each job
+fails with -EINVAL before the engine is programmed, and a following
+valid decode still works. The HEVC conformance vectors decode as
+before.
+
 Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
