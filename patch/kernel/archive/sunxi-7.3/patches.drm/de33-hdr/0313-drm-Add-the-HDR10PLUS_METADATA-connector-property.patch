@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Subject: [PATCH] drm: Add the HDR10PLUS_METADATA connector property
+
+Userspace sets per-frame HDR10+ metadata with the new
+HDR10PLUS_METADATA blob property (struct hdr10plus_metadata), in the
+same atomic commit as the frame it describes, next to the static
+HDR_OUTPUT_METADATA property. Includes the uAPI struct, the
+connector state plumbing and the drm_hdmi_helper conversion and
+validation helpers.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/include/uapi/drm/drm_mode.h
++++ b/include/uapi/drm/drm_mode.h
+@@ -1090,6 +1090,50 @@
+ };
+ 
+ /**
++ * struct hdr10plus_metadata - HDR10+ dynamic metadata
++ *
++ * Per-frame (dynamic) metadata for HDR10+ (SMPTE ST 2094-40,
++ * application 4), sent to the sink in the HDR10+ vendor specific
++ * InfoFrame (OUI 0x90848b). Set in the same atomic commit as the
++ * frame it describes.
++ *
++ * Values are coded as in ST 2094-40, except the targeted luminance
++ * which is in cd/m2:
++ *
++ * @targeted_system_display_maximum_luminance: Targeted system display
++ *	maximum luminance in cd/m2.
++ * @average_maxrgb: Average maxRGB, 0..100000 in units of 1e-5.
++ * @distribution_values: MaxRGB at 9 percentiles, 0..100000 in units
++ *	of 1e-5, except element 2 with @application_version 1, which is
++ *	a percentage in 0..100 (255 = unavailable).
++ * @knee_point_x: Knee point x, 0..4095.
++ * @knee_point_y: Knee point y, 0..4095.
++ * @bezier_curve_anchors: Bezier curve anchors, 0..1023.
++ * @application_version: Application version, 0 or 1.
++ * @tone_mapping_flag: Knee point and Bezier anchors are valid.
++ * @num_bezier_curve_anchors: Number of valid
++ *	@bezier_curve_anchors elements, 0..9.
++ * @graphics_overlay_flag: Metadata was computed including graphics
++ *	overlays.
++ * @no_delay_flag: Metadata applies to the frame it is sent with,
++ *	not the next one.
++ */
++struct hdr10plus_metadata {
++	__u32 targeted_system_display_maximum_luminance;
++	__u32 average_maxrgb;
++	__u32 distribution_values[9];
++	__u16 knee_point_x;
++	__u16 knee_point_y;
++	__u16 bezier_curve_anchors[9];
++	__u8 application_version;
++	__u8 tone_mapping_flag;
++	__u8 num_bezier_curve_anchors;
++	__u8 graphics_overlay_flag;
++	__u8 no_delay_flag;
++	__u8 reserved[5];
++};
++
++/**
+  * DRM_MODE_PAGE_FLIP_EVENT
+  *
+  * Request that the kernel sends back a vblank event (see
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -1348,6 +1357,12 @@
+ 	struct drm_property_blob *hdr_output_metadata;
+ 
+ 	/**
++	 * @hdr10plus_metadata:
++	 * DRM blob property for HDR10+ dynamic metadata
++	 */
++	struct drm_property_blob *hdr10plus_metadata;
++
++	/**
+ 	 * @hdmi: HDMI-related variable and properties. Filled by
+ 	 * @drm_atomic_helper_connector_hdmi_check().
+ 	 */
+@@ -2737,6 +2752,9 @@
+ int drm_connector_attach_broadcast_rgb_property(struct drm_connector *connector);
+ int drm_connector_attach_colorspace_property(struct drm_connector *connector);
+ void drm_connector_attach_hdr_output_metadata_property(struct drm_connector *connector);
++void drm_connector_attach_hdr10plus_metadata_property(struct drm_connector *connector);
++bool drm_connector_atomic_hdr10plus_metadata_equal(struct drm_connector_state *old_state,
++						   struct drm_connector_state *new_state);
+ bool drm_connector_atomic_hdr_metadata_equal(struct drm_connector_state *old_state,
+ 					     struct drm_connector_state *new_state);
+ int drm_mode_create_aspect_ratio_property(struct drm_device *dev);
+--- a/include/drm/drm_mode_config.h
++++ b/include/drm/drm_mode_config.h
+@@ -898,6 +898,13 @@
+ 	struct drm_property *hdr_output_metadata_property;
+ 
+ 	/**
++	 * @hdr10plus_metadata_property: Connector property containing
++	 * HDR10+ dynamic metadata. This will be provided by userspace
++	 * compositors based on HDR10+ content, per frame.
++	 */
++	struct drm_property *hdr10plus_metadata_property;
++
++	/**
+ 	 * @content_protection_property: DRM ENUM property for content
+ 	 * protection. See drm_connector_attach_content_protection_property().
+ 	 */
+--- a/drivers/gpu/drm/drm_connector.c
++++ b/drivers/gpu/drm/drm_connector.c
+@@ -1905,6 +1905,12 @@
+ 		return -ENOMEM;
+ 	dev->mode_config.hdr_output_metadata_property = prop;
+ 
++	prop = drm_property_create(dev, DRM_MODE_PROP_BLOB,
++				   "HDR10PLUS_METADATA", 0);
++	if (!prop)
++		return -ENOMEM;
++	dev->mode_config.hdr10plus_metadata_property = prop;
++
+ 	return 0;
+ }
+ 
+@@ -2912,6 +2918,22 @@
+ EXPORT_SYMBOL(drm_connector_attach_hdr_output_metadata_property);
+ 
+ /**
++ * drm_connector_attach_hdr10plus_metadata_property - attach "HDR10PLUS_METADATA" property
++ * @connector: connector to attach property on
++ *
++ * This attaches the HDR10+ dynamic metadata property to @connector.
++ * The property is a blob containing &struct hdr10plus_metadata.
++ */
++void drm_connector_attach_hdr10plus_metadata_property(struct drm_connector *connector)
++{
++	struct drm_device *dev = connector->dev;
++	struct drm_property *prop = dev->mode_config.hdr10plus_metadata_property;
++
++	drm_object_attach_property(&connector->base, prop, 0);
++}
++EXPORT_SYMBOL(drm_connector_attach_hdr10plus_metadata_property);
++
++/**
+  * drm_connector_attach_broadcast_rgb_property - attach "Broadcast RGB" property
+  * @connector: connector to attach the property on.
+  *
+@@ -3136,6 +3158,33 @@
+ EXPORT_SYMBOL(drm_connector_atomic_hdr_metadata_equal);
+ 
+ /**
++ * drm_connector_atomic_hdr10plus_metadata_equal - check if HDR10+ metadata is equal
++ * @old_state: old connector state
++ * @new_state: new connector state
++ *
++ * This is used by HDR10+ drivers to test whether the HDR10+ metadata
++ * have changed between two different connector state.
++ *
++ * Returns:
++ * True if the metadata are equal, False otherwise
++ */
++bool drm_connector_atomic_hdr10plus_metadata_equal(struct drm_connector_state *old_state,
++						   struct drm_connector_state *new_state)
++{
++	struct drm_property_blob *old_blob = old_state->hdr10plus_metadata;
++	struct drm_property_blob *new_blob = new_state->hdr10plus_metadata;
++
++	if (!old_blob || !new_blob)
++		return old_blob == new_blob;
++
++	if (old_blob->length != new_blob->length)
++		return false;
++
++	return !memcmp(old_blob->data, new_blob->data, old_blob->length);
++}
++EXPORT_SYMBOL(drm_connector_atomic_hdr10plus_metadata_equal);
++
++/**
+  * drm_connector_set_vrr_capable_property - sets the variable refresh rate
+  * capable property for a connector
+  * @connector: drm connector
+--- a/drivers/gpu/drm/drm_atomic_uapi.c
++++ b/drivers/gpu/drm/drm_atomic_uapi.c
+@@ -924,6 +924,13 @@
+ 				-1, sizeof(struct hdr_output_metadata), -1,
+ 				&replaced);
+ 		return ret;
++	} else if (property == config->hdr10plus_metadata_property) {
++		ret = drm_property_replace_blob_from_id(dev,
++				&state->hdr10plus_metadata,
++				val,
++				-1, sizeof(struct hdr10plus_metadata), -1,
++				&replaced);
++		return ret;
+ 	} else if (property == config->aspect_ratio_property) {
+ 		state->picture_aspect_ratio = val;
+ 	} else if (property == config->content_type_property) {
+@@ -1032,6 +1039,9 @@
+ 	} else if (property == config->hdr_output_metadata_property) {
+ 		*val = state->hdr_output_metadata ?
+ 			state->hdr_output_metadata->base.id : 0;
++	} else if (property == config->hdr10plus_metadata_property) {
++		*val = state->hdr10plus_metadata ?
++			state->hdr10plus_metadata->base.id : 0;
+ 	} else if (property == config->content_protection_property) {
+ 		*val = state->content_protection;
+ 	} else if (property == config->hdcp_content_type_property) {
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -744,6 +744,9 @@
+ 	if (state->hdr_output_metadata)
+ 		drm_property_blob_get(state->hdr_output_metadata);
+ 
++	if (state->hdr10plus_metadata)
++		drm_property_blob_get(state->hdr10plus_metadata);
++
+ 	/* Don't copy over a writeback job, they are used only once */
+ 	state->writeback_job = NULL;
+ }
+@@ -793,6 +796,7 @@
+ 		drm_writeback_cleanup_job(state->writeback_job);
+ 
+ 	drm_property_blob_put(state->hdr_output_metadata);
++	drm_property_blob_put(state->hdr10plus_metadata);
+ }
+ EXPORT_SYMBOL(__drm_atomic_helper_connector_destroy_state);
+ 
+--- a/include/drm/display/drm_hdmi_helper.h
++++ b/include/drm/display/drm_hdmi_helper.h
+@@ -22,6 +22,14 @@
+ drm_hdmi_infoframe_set_hdr_metadata(struct hdmi_drm_infoframe *frame,
+ 				    const struct drm_connector_state *conn_state);
+ 
++int
++drm_hdmi_infoframe_set_hdr10plus_metadata(struct hdmi_hdr10plus_infoframe *frame,
++					  const struct drm_connector_state *conn_state);
++
++int
++drm_connector_hdr10plus_metadata_check(const struct drm_connector *connector,
++				       const struct drm_connector_state *conn_state);
++
+ void drm_hdmi_avi_infoframe_content_type(struct hdmi_avi_infoframe *frame,
+ 					 const struct drm_connector_state *conn_state);
+ 
+--- a/drivers/gpu/drm/display/drm_hdmi_helper.c
++++ b/drivers/gpu/drm/display/drm_hdmi_helper.c
+@@ -79,6 +79,113 @@
+ }
+ EXPORT_SYMBOL(drm_hdmi_infoframe_set_hdr_metadata);
+ 
++/**
++ * drm_hdmi_infoframe_set_hdr10plus_metadata() - fill an HDR10+ vendor
++ * specific infoframe with HDR10+ metadata from userspace
++ * @frame: HDR10+ vendor specific infoframe
++ * @conn_state: Connector state containing HDR10+ metadata
++ *
++ * Return: 0 on success or a negative error code on failure.
++ */
++int drm_hdmi_infoframe_set_hdr10plus_metadata(struct hdmi_hdr10plus_infoframe *frame,
++					      const struct drm_connector_state *conn_state)
++{
++	struct hdr10plus_metadata *metadata;
++	int err;
++
++	if (!frame || !conn_state || !conn_state->hdr10plus_metadata)
++		return -EINVAL;
++
++	if (conn_state->hdr10plus_metadata->length != sizeof(*metadata))
++		return -EINVAL;
++
++	metadata = conn_state->hdr10plus_metadata->data;
++
++	err = hdmi_hdr10plus_infoframe_init(frame);
++	if (err < 0)
++		return err;
++
++	frame->targeted_system_display_maximum_luminance =
++		metadata->targeted_system_display_maximum_luminance;
++	frame->average_maxrgb = metadata->average_maxrgb;
++	memcpy(frame->distribution_values, metadata->distribution_values,
++	       sizeof(frame->distribution_values));
++	frame->knee_point_x = metadata->knee_point_x;
++	frame->knee_point_y = metadata->knee_point_y;
++	memcpy(frame->bezier_curve_anchors, metadata->bezier_curve_anchors,
++	       sizeof(frame->bezier_curve_anchors));
++	frame->application_version = metadata->application_version;
++	frame->tone_mapping_flag = metadata->tone_mapping_flag;
++	frame->num_bezier_curve_anchors = metadata->num_bezier_curve_anchors;
++	frame->graphics_overlay_flag = metadata->graphics_overlay_flag;
++	frame->no_delay_flag = metadata->no_delay_flag;
++
++	return 0;
++}
++EXPORT_SYMBOL(drm_hdmi_infoframe_set_hdr10plus_metadata);
++
++/**
++ * drm_connector_hdr10plus_metadata_check() - validate HDR10+ metadata
++ * @connector: Connector the metadata is for
++ * @conn_state: Connector state containing HDR10+ metadata
++ *
++ * Validates the HDR10PLUS_METADATA blob against the sink capabilities
++ * and the field ranges of &struct hdr10plus_metadata. A missing blob
++ * is valid.
++ *
++ * Return: 0 on success or a negative error code on failure.
++ */
++int drm_connector_hdr10plus_metadata_check(const struct drm_connector *connector,
++					   const struct drm_connector_state *conn_state)
++{
++	struct hdr10plus_metadata *metadata;
++	unsigned int i;
++
++	if (!conn_state->hdr10plus_metadata)
++		return 0;
++
++	if (conn_state->hdr10plus_metadata->length != sizeof(*metadata))
++		return -EINVAL;
++
++	if (!connector->display_info.hdmi.hdr10plus)
++		return -EINVAL;
++
++	metadata = conn_state->hdr10plus_metadata->data;
++
++	if (metadata->application_version > 1 ||
++	    metadata->tone_mapping_flag > 1 ||
++	    metadata->graphics_overlay_flag > 1 ||
++	    metadata->no_delay_flag > 1)
++		return -EINVAL;
++
++	if (metadata->average_maxrgb > 100000)
++		return -EINVAL;
++
++	for (i = 0; i < 9; i++) {
++		if (metadata->application_version == 1 && i == 2) {
++			if (metadata->distribution_values[i] > 100 &&
++			    metadata->distribution_values[i] != 255)
++				return -EINVAL;
++		} else if (metadata->distribution_values[i] > 100000) {
++			return -EINVAL;
++		}
++	}
++
++	if (metadata->tone_mapping_flag) {
++		if (metadata->knee_point_x > 4095 || metadata->knee_point_y > 4095 ||
++		    metadata->num_bezier_curve_anchors > 9)
++			return -EINVAL;
++
++		for (i = 0; i < metadata->num_bezier_curve_anchors; i++) {
++			if (metadata->bezier_curve_anchors[i] > 1023)
++				return -EINVAL;
++		}
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL(drm_connector_hdr10plus_metadata_check);
++
+ /* HDMI Colorspace Spec Definitions */
+ #define FULL_COLORIMETRY_MASK		0x1FF
+ #define NORMAL_COLORIMETRY_MASK		0x3

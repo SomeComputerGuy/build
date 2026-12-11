@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Subject: [PATCH] drm/bridge/dw-hdmi: Send HDR10+ dynamic metadata in the VSD slot
+
+The controller has a single vendor specific InfoFrame slot. While
+HDR10PLUS_METADATA is set (and the sink declared HDR10+ in its
+VSVDB), program the HDR10+ InfoFrame into it instead of the HDMI
+Forum or HDMI 1.4 vendor InfoFrame, like the vendor driver does.
+dw_hdmi_write_hdr10plus_infoframe() rewrites the slot without a
+mode set for per-frame updates.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -2067,6 +2067,82 @@
+ 	       connector->display_info.hdmi.allm;
+ }
+ 
++
++/*
++ * Program the HDR10+ vendor specific InfoFrame (OUI 0x90848b) into the
++ * single VSD slot. The caller must hold hdmi->mutex, except for the
++ * exported wrapper below. Returns true when the InfoFrame was sent.
++ */
++static bool hdmi_config_hdr10plus_infoframe(struct dw_hdmi *hdmi,
++					    const struct drm_connector *connector)
++{
++	struct hdmi_hdr10plus_infoframe frame;
++	u8 buffer[31];
++	ssize_t err;
++	int i;
++
++	if (!connector->state || !connector->state->hdr10plus_metadata ||
++	    !connector->display_info.hdmi.hdr10plus)
++		return false;
++
++	err = drm_hdmi_infoframe_set_hdr10plus_metadata(&frame, connector->state);
++	if (err < 0)
++		return false;
++
++	err = hdmi_hdr10plus_infoframe_pack(&frame, buffer, sizeof(buffer));
++	if (err < 0) {
++		dev_err(hdmi->dev, "Failed to pack HDR10+ infoframe: %zd\n", err);
++		return false;
++	}
++
++	/* Set the length of HDR10+ vendor specific InfoFrame payload */
++	hdmi_writeb(hdmi, buffer[2], HDMI_FC_VSDSIZE);
++
++	/* Set 24bit IEEE Registration Identifier */
++	hdmi_writeb(hdmi, buffer[4], HDMI_FC_VSDIEEEID0);
++	hdmi_writeb(hdmi, buffer[5], HDMI_FC_VSDIEEEID1);
++	hdmi_writeb(hdmi, buffer[6], HDMI_FC_VSDIEEEID2);
++
++	/* Set the 24 payload bytes, PB4 to PB27 */
++	for (i = 0; i < 24; i++)
++		hdmi_writeb(hdmi, buffer[7 + i], HDMI_FC_VSDPAYLOAD0 + i);
++
++	/* Packet frame interpolation: no frames between two packets */
++	hdmi_writeb(hdmi, 0, HDMI_FC_DATAUTO1);
++
++	/* Auto packets per frame and line spacing */
++	hdmi_writeb(hdmi, 0x11, HDMI_FC_DATAUTO2);
++
++	/* Configures the Frame Composer On RDRB mode */
++	hdmi_mask_writeb(hdmi, 1, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_VSD_OFFSET,
++			 HDMI_FC_DATAUTO0_VSD_MASK);
++
++	return true;
++}
++
++/**
++ * dw_hdmi_write_hdr10plus_infoframe() - update the HDR10+ InfoFrame
++ * @hdmi: dw-hdmi controller
++ * @conn_state: connector state containing HDR10+ metadata
++ *
++ * Rewrites the VSD slot with the HDR10+ vendor specific InfoFrame for
++ * @conn_state, without a mode set. Used for per-frame dynamic
++ * metadata updates. Auto-send is disabled first so no half-written
++ * packet is sent.
++ */
++void dw_hdmi_write_hdr10plus_infoframe(struct dw_hdmi *hdmi,
++				       const struct drm_connector_state *conn_state)
++{
++	mutex_lock(&hdmi->mutex);
++
++	hdmi_mask_writeb(hdmi, 0, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_VSD_OFFSET,
++			 HDMI_FC_DATAUTO0_VSD_MASK);
++	hdmi_config_hdr10plus_infoframe(hdmi, conn_state->connector);
++
++	mutex_unlock(&hdmi->mutex);
++}
++EXPORT_SYMBOL_GPL(dw_hdmi_write_hdr10plus_infoframe);
++
+ static void hdmi_config_vendor_specific_infoframe(struct dw_hdmi *hdmi,
+ 						  const struct drm_connector *connector,
+ 						  const struct drm_display_mode *mode)
+@@ -2081,6 +2157,14 @@
+ 	hdmi_mask_writeb(hdmi, 0, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_VSD_OFFSET,
+ 			HDMI_FC_DATAUTO0_VSD_MASK);
+ 
++	/*
++	 * The controller has a single vendor specific InfoFrame slot.
++	 * HDR10+ dynamic metadata takes it over the HDMI Forum and
++	 * HDMI 1.4 vendor InfoFrames while it is set.
++	 */
++	if (hdmi_config_hdr10plus_infoframe(hdmi, connector))
++		return;
++
+ 	err = drm_hdmi_vendor_infoframe_from_display_mode(&frame, connector,
+ 							  mode);
+ 	if (err < 0)
+--- a/include/drm/bridge/dw_hdmi.h
++++ b/include/drm/bridge/dw_hdmi.h
+@@ -222,6 +222,9 @@
+ 
+ void dw_hdmi_setup_rx_sense(struct dw_hdmi *hdmi, bool hpd, bool rx_sense);
+ 
++void dw_hdmi_write_hdr10plus_infoframe(struct dw_hdmi *hdmi,
++				       const struct drm_connector_state *conn_state);
++
+ int dw_hdmi_set_plugged_cb(struct dw_hdmi *hdmi, hdmi_codec_plugged_cb fn,
+ 			   struct device *codec_dev);
+ void dw_hdmi_set_sample_non_pcm(struct dw_hdmi *hdmi, unsigned int non_pcm);
