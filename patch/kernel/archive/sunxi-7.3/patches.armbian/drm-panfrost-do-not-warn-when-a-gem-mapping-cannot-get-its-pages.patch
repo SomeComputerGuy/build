@@ -4,8 +4,9 @@ Date: Tue, 10 Nov 2026 04:59:29 +0000
 Subject: [PATCH 05/17] drm/panfrost: Don't WARN when a GEM mapping cannot get
  its pages
 
-Running out of memory at a memory cgroup limit is an ordinary error
-here, which userspace gets. Drop the WARN_ON() that adds a backtrace.
+BO creation fails in drm_gem_get_pages() (called from
+drm_gem_shmem_get_pages_locked()) at a memory cgroup limit. That is an
+ordinary error to return to userspace, not a WARN. Not reproduced.
 
 Fixes: f3ba91228e8e ("drm/panfrost: Add initial panfrost driver")
 Cc: stable@vger.kernel.org

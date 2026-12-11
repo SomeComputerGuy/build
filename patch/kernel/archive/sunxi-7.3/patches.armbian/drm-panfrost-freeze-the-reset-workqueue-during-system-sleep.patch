@@ -4,8 +4,9 @@ Date: Sat, 21 Nov 2026 04:11:13 +0000
 Subject: [PATCH 01/17] drm/panfrost: Freeze the reset workqueue during system
  sleep
 
-pm_runtime_force_suspend() powers the GPU off even under a running
-timeout handler or reset work. Make their workqueue freezable.
+pm_runtime_force_suspend() can power the GPU off while the timeout
+handler or the reset work is in panfrost_reset(), which then accesses
+the registers of a suspended GPU. Make their workqueue freezable.
 
 Fixes: f3ba91228e8e ("drm/panfrost: Add initial panfrost driver")
 Cc: stable@vger.kernel.org

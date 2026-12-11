@@ -10,9 +10,9 @@ on to mark it faulty and disable it for the context that now owns
 it.
 
 Mask the MMU interrupts and synchronize here too, as runtime
-suspend does. Only after the soft-stop below: masking earlier
-would leave a job stalled on a heap fault without the MMU thread
-to grow the heap, and it could never reach its soft-stop point.
+suspend does. Only after the soft-stop: masking earlier would
+leave a job stalled on a heap fault without the MMU thread to grow
+the heap, and it could never reach its soft-stop point.
 The device reset clears the suspended bit again.
 
 Take as_lock around the mask write and the thread's bit test, as
@@ -26,14 +26,14 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 Not reproduced: it needs a fault dump racing panfrost_mmu_reset().
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c |  1 +
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 11 ++++++-----
- 2 files changed, 7 insertions(+), 5 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 14 ++++++++------
+ 2 files changed, 9 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 41f3dc1d9..6e037b56a 100644
+index 3a80b38..6171f2b 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -758,6 +758,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -761,6 +761,7 @@ panfrost_reset(struct panfrost_device *pfdev,
  	spin_unlock(&pfdev->js->job_lock);
  
  	/* Proceed with reset now. */
@@ -42,10 +42,20 @@ index 41f3dc1d9..6e037b56a 100644
  
  	/* GPU has been reset, we can clear the reset pending bit. */
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 92a4d2963..1a7e29abc 100644
+index 2c1c28c..5120797 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -984,11 +984,10 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -284,7 +284,8 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+ 			 * clearing+unmasking the AS interrupts.
+ 			 */
+ 			mmu_write(pfdev, MMU_INT_CLEAR, mask);
+-			mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
++			if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended))
++				mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
+ 			pfdev->as_faulty_mask &= ~mask;
+ 			panfrost_mmu_enable(pfdev, mmu);
+ 		}
+@@ -1021,11 +1022,10 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  	}
  
  	/* Enable interrupts only if we're not about to get suspended */
@@ -60,7 +70,7 @@ index 92a4d2963..1a7e29abc 100644
  
  	return IRQ_HANDLED;
  };
-@@ -1027,8 +1026,10 @@ void panfrost_mmu_fini(struct panfrost_device *pfdev)
+@@ -1064,8 +1064,10 @@ void panfrost_mmu_fini(struct panfrost_device *pfdev)
  
  void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
  {
@@ -72,6 +82,3 @@ index 92a4d2963..1a7e29abc 100644
 -	mmu_write(pfdev, MMU_INT_MASK, 0);
  	synchronize_irq(pfdev->mmu_irq);
  }
--- 
-2.55.0
-

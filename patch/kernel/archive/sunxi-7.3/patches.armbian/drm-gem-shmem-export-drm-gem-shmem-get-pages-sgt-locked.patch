@@ -8,8 +8,10 @@ need the locked variant, like the existing *_locked helpers. The
 unlocked getter drops the lock before returning, so the table it
 returns can be freed (purged) before the caller walks it.
 
-The next patch uses this in panfrost_gem_sync().
+A later patch uses this in panfrost_mmu_map(), which maps under the
+reservation lock. The function now asserts that the lock is held.
 
+Cc: stable@vger.kernel.org # needed by the panfrost_mmu_map() patch
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/drm_gem_shmem_helper.c | 20 +++++++++++++++++++-

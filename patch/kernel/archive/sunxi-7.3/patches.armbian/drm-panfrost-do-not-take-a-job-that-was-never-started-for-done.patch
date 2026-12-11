@@ -23,12 +23,12 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-210891@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 8 ++++++--
- drivers/gpu/drm/panfrost/panfrost_job.h | 2 ++
- 2 files changed, 8 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 11 +++++++++--
+ drivers/gpu/drm/panfrost/panfrost_job.h |  2 ++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 79e4c21..b0a5a18 100644
+index d958b4d..9e1b433 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -259,6 +259,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
@@ -57,7 +57,7 @@ index 79e4c21..b0a5a18 100644
  			/* When the current job doesn't fail, the JM dequeues
  			 * the next job without waiting for an ACK, this means
  			 * we can have 2 jobs dequeued and only catch the
-@@ -595,7 +598,8 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
+@@ -595,8 +598,12 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
  			 * are inactive, but one job remains in pfdev->jobs[j],
  			 * consider it done. Of course that doesn't apply if a
  			 * failure happened since we cancelled execution of the
@@ -65,8 +65,12 @@ index 79e4c21..b0a5a18 100644
 +			 * job in _NEXT (see above), or if the job was queued
 +			 * while a reset was pending and never started.
  			 */
++			if (pfdev->jobs[j][0]->jc == 0)
++				dma_fence_set_error(pfdev->jobs[j][0]->done_fence, -ECANCELED);
++
  			if (WARN_ON(!done[j][0]))
  				done[j][0] = panfrost_dequeue_job(pfdev, j);
+ 			else
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
 index ad22d07..c30cf01 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.h
@@ -80,6 +84,3 @@ index ad22d07..c30cf01 100644
  	ktime_t start_time;
  	u64 start_cycles;
  };
--- 
-2.55.0
-

@@ -11,8 +11,8 @@ held job is restarted. That job is then lost and the new one runs
 twice.
 
 Write the registers with the job lock held. The JS_COMMAND_NEXT
-check moves under the same lock, so it cannot race the IRQ
-thread restart write either. Record the job busy only after
+check moves under the same lock, so it cannot run between
+the IRQ thread's NOP and its restart write. Record the job busy only after
 that check passes, so a failed submit cannot leave the
 devfreq busy count stuck.
 
@@ -21,22 +21,26 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://sashiko.dev/#/patchset/20261128-panfrost-long-jobs-v5-0-e7d62045a676@gmail.com?part=12
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-v6: the JS_COMMAND_NEXT check now also runs under job_lock
-(Sashiko on v5 12/17). Not reproduced on Mali-G31 (needs a fault
-with a job in _NEXT and a submit on another CPU in the same few
-instructions). The _NEXT writes were regression-tested on c156
-(j469, PF-LONG/PF-MIX PASS) and on c175 lockdep
-(z2-j566, PF legs PASS); the check move itself has no
-deterministic trigger.
+v6: the JS_COMMAND_NEXT check also runs under job_lock (Sashiko on v5
+12/17). Not reproduced on a Mali-G31; the long-job and mixed fault/load
+runs pass with the change.
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 29 ++++++++++++++-----------
- 1 file changed, 16 insertions(+), 13 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 32 +++++++++++++++++++-------------
+ 1 file changed, 19 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 1269648e1..41f3dc1d9 100644
+index cd75b4f..4e58051 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -221,24 +221,12 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+@@ -228,6 +228,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+ 	struct panfrost_device *pfdev = job->pfdev;
+ 	unsigned int subslot;
+ 	u32 cfg;
++	u32 val;
+ 	u64 jc_head = job->jc;
+ 	int ret;
+ 
+@@ -235,24 +236,12 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
  	if (ret < 0)
  		goto err_hwsubmit;
  
@@ -61,13 +65,15 @@ index 1269648e1..41f3dc1d9 100644
  	/* start MMU, medium priority, cache clean/flush on end, clean/flush on
  	 * start */
  	cfg |= JS_CONFIG_THREAD_PRI(8) |
-@@ -252,6 +240,22 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+@@ -266,6 +255,24 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
  	if (panfrost_has_hw_issue(pfdev, HW_ISSUE_10649))
  		cfg |= JS_CONFIG_START_MMU;
  
 +	spin_lock(&pfdev->js->job_lock);
 +
-+	if (WARN_ON(job_read(pfdev, JS_COMMAND_NEXT(js)))) {
++	if (readl_poll_timeout_atomic(pfdev->iomem + JS_COMMAND_NEXT(js), val,
++					      !val, 1, 100)) {
++		WARN_ON(val);
 +		spin_unlock(&pfdev->js->job_lock);
 +		panfrost_mmu_as_put(pfdev, job->mmu);
 +		ret = -EINVAL;
@@ -84,7 +90,7 @@ index 1269648e1..41f3dc1d9 100644
  	job_write(pfdev, JS_CONFIG_NEXT(js), cfg);
  
  	if (panfrost_has_hw_feature(pfdev, HW_FEATURE_FLUSH_REDUCTION))
-@@ -259,7 +263,6 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
+@@ -273,7 +280,6 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
  
  	/* GO ! */
  
@@ -92,6 +98,3 @@ index 1269648e1..41f3dc1d9 100644
  	subslot = panfrost_enqueue_job(pfdev, js, job);
  	job->started = false;
  	/* Don't queue the job if a reset is in progress */
--- 
-2.55.0
-

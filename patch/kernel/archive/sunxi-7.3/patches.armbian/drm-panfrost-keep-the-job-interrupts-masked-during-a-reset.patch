@@ -4,7 +4,8 @@ Date: Sat, 21 Nov 2026 04:11:26 +0000
 Subject: [PATCH 15/17] drm/panfrost: Keep the job interrupts masked during a reset
 
 panfrost_reset() masks the job interrupts without setting
-PANFROST_COMP_BIT_JOB, so a running IRQ thread unmasks them. Use
+PANFROST_COMP_BIT_JOB, so an IRQ thread that is still running unmasks
+them and job interrupts are handled while the GPU is being reset. Use
 panfrost_jm_suspend_irq() there.
 
 Take job_lock around its mask and set_bit, and around the IRQ

@@ -16,31 +16,38 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-206581@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 9 ++++++---
- 1 file changed, 6 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 6dfbc33..4293eae 100644
+index a5207c9..1971a94 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -407,11 +407,14 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
- 	if (unlikely(job->base.s_fence->finished.error))
- 		return NULL;
+@@ -401,18 +401,21 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
+ 	struct dma_fence *fence = NULL;
+ 	int ret;
  
--	/* Nothing to execute: can happen if the job has finished while
--	 * we were resetting the GPU.
 +	/* Nothing to execute: the job has finished (or failed) on the GPU
 +	 * while we were resetting it, after drm_sched_stop() had detached the
 +	 * scheduler from its done fence. Hand that fence back, so that the job
 +	 * completes with the status the GPU gave it: with no fence,
 +	 * drm_sched_start() would complete it as cancelled.
- 	 */
- 	if (!job->jc)
--		return NULL;
++	 */
++	if (!job->jc)
 +		return dma_fence_get(job->done_fence);
++
+ 	if (job->ctx->destroyed)
+ 		return ERR_PTR(-ECANCELED);
  
+ 	if (unlikely(job->base.s_fence->finished.error))
+ 		return NULL;
+ 
+-	/* Nothing to execute: can happen if the job has finished while
+-	 * we were resetting the GPU.
+-	 */
+-	if (!job->jc)
+-		return NULL;
+-
  	fence = panfrost_fence_create(pfdev, slot);
  	if (IS_ERR(fence))
--- 
-2.55.0
-
+ 		return fence;

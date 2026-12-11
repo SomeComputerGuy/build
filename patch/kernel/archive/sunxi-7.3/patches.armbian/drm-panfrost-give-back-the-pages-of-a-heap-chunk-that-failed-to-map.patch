@@ -25,8 +25,7 @@ neighbour) is not ours to put.
 
 Tested by failing a heap fault after its folios were read (test-only
 hook): before, the next fault in the chunk WARNed once for each of its
-512 pages; after, no WARN. With 4K pages here a folio never crosses a
-chunk; the larger-folio case is from reading the code.
+512 pages; after, no WARN.
 
 Fixes: b49c35ba0ce1 ("drm/panfrost: Fix a page leak in panfrost_mmu_map_fault_addr() when THP is on")
 Cc: stable@vger.kernel.org

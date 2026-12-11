@@ -23,14 +23,14 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-212575@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 20 ++++++++++++++++++--
- 1 file changed, 18 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index a318fd9..8ff79ac 100644
+index 16a4b91..090e4b7 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -799,8 +799,8 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -787,8 +787,8 @@ panfrost_reset(struct panfrost_device *pfdev,
  	dma_fence_end_signalling(cookie);
  }
  
@@ -41,7 +41,16 @@ index a318fd9..8ff79ac 100644
  {
  	struct panfrost_job *job = to_panfrost_job(sched_job);
  	struct panfrost_device *pfdev = job->pfdev;
-@@ -845,6 +845,22 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
+@@ -798,7 +798,7 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
+ 	 * If the GPU managed to complete this jobs fence, the timeout has
+ 	 * fired before free-job worker. The timeout is spurious, so bail out.
+ 	 */
+-	if (dma_fence_is_signaled(job->done_fence))
++	if (!job->done_fence || dma_fence_is_signaled(job->done_fence))
+ 		return DRM_GPU_SCHED_STAT_NO_HANG;
+ 
+ 	/*
+@@ -833,6 +833,22 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
  	return DRM_GPU_SCHED_STAT_RESET;
  }
  
@@ -64,6 +73,3 @@ index a318fd9..8ff79ac 100644
  static void panfrost_reset_work(struct work_struct *work)
  {
  	struct panfrost_device *pfdev;
--- 
-2.55.0
-

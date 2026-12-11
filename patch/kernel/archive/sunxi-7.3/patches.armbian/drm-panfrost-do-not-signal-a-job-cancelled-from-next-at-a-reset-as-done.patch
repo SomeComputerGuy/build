@@ -12,8 +12,9 @@ head of the slot, for done as well. The cancelled job gets its jc
 cleared and its done fence signalled: drm_sched_resubmit_jobs() does not
 run it again, and it completes with -ECANCELED without having run.
 
-The Arm driver reads JS_HEAD_NEXT after the NOP: if it still holds the
-job, the job has not started and is evicted. Do the same: take an
+kbase_backend_soft_hard_stop_slot() in mali_kbase_jm_rb.c writes
+JS_COMMAND_NOP to JS_COMMAND_NEXT and then tests JS_HEAD_NEXT: nonzero
+means the hardware did not take the job. Do the same here: take an
 evicted job off the slot while the remaining interrupts are handled and
 put it back afterwards, so that it is restarted with the others.
 

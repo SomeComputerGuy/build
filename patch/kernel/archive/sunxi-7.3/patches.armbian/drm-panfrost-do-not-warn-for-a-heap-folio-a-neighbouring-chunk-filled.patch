@@ -6,16 +6,16 @@ Subject: [PATCH 08/17] drm/panfrost: Don't WARN for a heap folio a
 
 panfrost_mmu_map_fault_addr() fills the page array of a heap BO a whole
 folio at a time and warns when a page of the folio is already filled in.
-With 16K or 64K pages, the THP mount panfrost uses can return folios
-larger than the 2 MB fault chunk (up to 32 MB and 128 MB). The first
-fault in such a folio fills the entries of the neighbouring chunks too,
-and every later fault in those chunks WARNs, although dropping the extra
-folio reference, as it does, is all it has to do.
+With 16K or 64K pages a THP folio may be larger than the 2 MB heap
+chunk, and the first fault in it fills the page array of neighbouring
+chunks too. Every later fault there then WARNs, although dropping the
+extra folio reference is all it has to do.
 
 Warn only for a folio that fits in the chunk: only an earlier fault in
 the same chunk can have filled its pages, which is a bug.
 
-Not reproduced: with 4K pages, as here, a folio never crosses a chunk.
+Not reproduced: 4K pages here, so no folio larger than a chunk
+occurs (from reading the code).
 
 Fixes: b49c35ba0ce1 ("drm/panfrost: Fix a page leak in panfrost_mmu_map_fault_addr() when THP is on")
 Cc: stable@vger.kernel.org
