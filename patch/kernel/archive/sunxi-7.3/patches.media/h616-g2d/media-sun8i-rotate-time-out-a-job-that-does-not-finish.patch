@@ -1,20 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 06:31:16 +0000
+Date: Thu, 10 Dec 2026 06:30:13 +0000
 Subject: media: sun8i-rotate: time out a job that does not finish
 
-A job ends only in the finish interrupt. If the core never raises it,
-the job runs forever: v4l2_m2m_cancel_job() then waits without a way
-out in STREAMOFF and in release, and the process cannot be killed. On
-the Orange Pi Zero2 (H616 G2D) a 128x64 NV16 frame does that.
+A job ends only in the finish interrupt. If the core never
+raises it, the job runs forever: v4l2_m2m_cancel_job() then
+waits without a way out in STREAMOFF and in release, and the
+process cannot be killed. Add a 2 s watchdog, as cedrus has:
+reset the core, return both buffers with an error and finish
+the job. Cancel the watchdog in remove. In the IRQ check the
+finish flag first, so a spurious interrupt cannot disarm the
+watchdog; if cancelling fails, the watchdog already finished
+the job, so clear the flag and return IRQ_HANDLED. After the
+reset re-open the TOP gates on a G2D variant.
 
-Add a 2 s watchdog, as cedrus has: reset the core, return both buffers
-with an error and finish the job. Cancel the watchdog in remove. In
-the IRQ check the finish flag first, so a spurious interrupt cannot
-disarm the watchdog; if cancelling fails, the watchdog already
-finished the job, so clear the flag and return IRQ_HANDLED.
-
-Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h

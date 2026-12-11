@@ -1,29 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 5 Nov 2026 12:00:00 +0000
+Date: Thu, 10 Dec 2026 09:33:44 +0000
 Subject: iommu: sun50i: Handle the seventh (G2D) master of the H616 IOMMU
 
-The H616 IOMMU has seven master ports (H616 user manual v1.0, 3.12.2,
-table 3-8: 0 DE, 1 DI, 2 VE_R, 3 VE, 4-5 reserved, 6 G2D), and every
-per-master field (TLB flush, prefetch, interrupt enable/status,
-reset, permission registers) resets to 0x7f. The driver shares the
-H6 settings, which hard-code masters 0-5: the micro TLB of master 6
-is never flushed, its permission faults are not enabled or
-handled, and the ACI "none/read/write" permission entries for
-master 6 are left at their reset values. With the bypass
-register cleared, master 6 is translated through the page table anyway.
+The H616 IOMMU has seven master ports (0 DE, 1 DI, 2 VE_R, 3 VE,
+4-5 reserved, 6 G2D), and every per-master field resets to 0x7f. The
+driver hard-codes masters 0-5: the micro TLB of master 6 is never
+flushed, its faults are not enabled or handled, TLB prefetch is off
+for it, and its permission entries are left at reset values.
 
-Add a mask of the implemented masters to the variant and give the H616
-its own variant with master 6. The H6 and A523 keep masters 0-5.
-Master 6 is the G2D, whose driver this series adds, so this changes no current
-behaviour; it is needed before a G2D node gets `iommus = <&iommu 6>`.
-TLB prefetch stays off for master 6: the manual (3.12.6.10) suggests
-disabling it when G2D accesses DDR.
+Add a mask of the implemented masters to a new variant and give the
+H616 its own variant with master 6. The H6 keeps masters 0-5.
 
-Assisted-by: LLM
+The H616 manual (3.12.6.10) suggests disabling TLB prefetch when G2D accesses DDR, so leave master 6 out of the H616 prefetch mask. Build the DM_AUT_CTRL permission bits from the variant master mask instead of writing master-6 bits for every variant, derive the fault blame mask from the variant, and drop the unused master-mask and micro-TLB flush macros.
+
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
 @@ -55,7 +55,6 @@

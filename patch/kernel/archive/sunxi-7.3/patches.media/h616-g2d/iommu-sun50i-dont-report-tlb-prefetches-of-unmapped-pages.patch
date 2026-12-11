@@ -1,42 +1,47 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 5 Nov 2026 23:00:00 +0000
-Subject: iommu: sun50i: Don't report TLB prefetches of unmapped pages as
- page faults
+Date: Tue, 10 Nov 2026 05:16:48 +0000
+Subject: iommu/sun50i: Don't report TLB prefetches of unmapped pages as faults
 
 With a display scanning out, the driver reports
 
   sun50i-iommu 30f0000.iommu: Page fault for 0x00000000fff00000 (master -1, dir rd)
 
-once when fbcon takes over the framebuffer (1.5 s after boot, the first
-scanout frame) and again, vsync-spaced, after TLB flushes while a video
-decode frees its buffers (every unmap flushes the whole TLB and PTW cache
-in this driver). No device accesses that address: with the IOVA allocator
-handing out addresses from the top down and size-aligned, the 3 MiB
-fbcon framebuffer of a 1024x768 mode is the first allocation and lands at
-0xffc00000-0xffefffff, and the top 1 MiB of the IOVA space above it is
-never mapped. 0xfff00000 is the page after the framebuffer's end.
+on an H616 once when fbcon takes over the framebuffer (the first
+scanout frame), and again, vsync-spaced, after TLB flushes while a video
+decoder frees its buffers (every unmap flushes the whole TLB and PTW
+cache in this driver). No device accesses that address: with the IOVA
+allocator handing out addresses from the top down and size-aligned, the
+3 MiB fbcon framebuffer of a 1024x768 mode is the first allocation and
+lands at 0xffc00000-0xffefffff, and the top 1 MiB of the IOVA space
+above it is never mapped. 0xfff00000 is the page after the end of the
+framebuffer.
 
-The walk that fails is the TLB prefetcher's: for the page after the one
+The walk that fails is the TLB prefetcher's, for the page after the one
 the master is reading. The H616 user manual (3.12.6.50, 3.12.6.51) gives
 the L1/L2 page table interrupt registers a bit 31 next to the per-master
-bits 0-6 for walks that no master started, and Allwinner's sunxi-iommu
+bits for walks that no master started, and Allwinner's sunxi-iommu
 driver treats a page table interrupt with bit 31 set as a prefetch of an
 unmapped page ("It's OK to prefetch an invalid pagetable") and does not
 report it. This driver masks the register to the master bits, gets no
 bit, and reports ilog2(0) = -1 as the master.
 
 Return early for a page table interrupt with the prefetch bit set and no
-master bit: no master read anything, nothing is stalled, so there is
+master bit: no master read anything and nothing is stalled, so there is
 nothing to report, reset or zap. Print such walks with dev_dbg so they
-can be counted when needed. For real page table faults, name the level
-(L1/L2) and print the raw interrupt register together with the master,
-so a fault that the hardware does not attribute is still diagnosable.
+can still be counted.
 
-Assisted-by: LLM
+Fixes: 4100b8c229b3 ("iommu: Add Allwinner H6 IOMMU driver")
+
+A page table fault that the hardware does not attribute to a master is
+currently printed with master ilog2(0) = -1 and nothing else, which says
+neither which walk failed nor what the interrupt register held. Name the
+level (L1 or L2 page table, or permission) and print the raw blame
+register next to the master, and print -1 explicitly when no master bit
+is set, so such a fault is still diagnosable.
+
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
 @@ -79,6 +79,15 @@

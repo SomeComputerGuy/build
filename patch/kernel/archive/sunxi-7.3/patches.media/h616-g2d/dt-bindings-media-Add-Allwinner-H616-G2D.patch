@@ -1,9 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 18:42:51 +0000
-
 Subject: dt-bindings: media: Describe the H616 G2D hardware
-
 
 Describe the mixer and rotation engine that make up the block instead of which part a driver uses.
 

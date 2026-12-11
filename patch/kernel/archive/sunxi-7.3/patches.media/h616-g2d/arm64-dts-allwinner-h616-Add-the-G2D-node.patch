@@ -1,9 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 09:31:06 +0000
-
 Subject: arm64: dts: allwinner: h616: Add the G2D node
-
 
 Add the G2D 2D graphics engine at 0x01480000 (interrupt 122 = GIC
 SPI 90) with its bus, module and MBUS clocks, the bus reset and IOMMU
