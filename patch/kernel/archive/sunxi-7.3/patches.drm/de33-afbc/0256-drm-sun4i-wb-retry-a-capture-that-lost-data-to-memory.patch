@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 11 Dec 2026 09:00:00 +0000
+Subject: [PATCH 256/273] drm/sun4i: wb: retry a capture that lost data to memory
+
+A capture that ends in OVERFLOW/TIMEOUT lost data on its way to
+memory while other masters used the bus. The picture is fine.
+
+Re-capture the next frame instead of failing the job with -EIO,
+up to 4 captures. Count the retries.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun50i_wb.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_wb.c
++++ b/drivers/gpu/drm/sun4i/sun50i_wb.c
+@@ -116,6 +116,9 @@
+ #define WB_RCQ_STATUS_W1C	GENMASK(3, 2)
+ #define WB_RCQ_CTL		0x10
+ 
++/* captures of a job that may end in OVERFLOW/TIMEOUT before it fails */
++#define WB_MAX_TRIES	4
++
+ /*
+  * Writeback outcome counters, read-only module parameters. A capture
+  * that the hardware cannot drain to the memory bus in time ends with
+@@ -132,6 +135,7 @@
+ static unsigned int de33_wb_status_last;
+ static unsigned int de33_wb_status_fail;
+ static unsigned int de33_wb_rcq_timeouts;
++static unsigned int de33_wb_retries;
+ 
+ module_param(de33_wb_jobs, uint, 0444);
+ module_param(de33_wb_done, uint, 0444);
+@@ -142,6 +146,7 @@
+ module_param(de33_wb_status_last, uint, 0444);
+ module_param(de33_wb_status_fail, uint, 0444);
+ module_param(de33_wb_rcq_timeouts, uint, 0444);
++module_param(de33_wb_retries, uint, 0444);
+ 
+ struct sun50i_wb_rcq_head {
+ 	u32 low_addr;
+@@ -174,6 +179,8 @@
+ 	dma_addr_t			heads_dma;
+ 	u8				crtc_port[WB_MAX_CRTCS];
+ 	u32				rtwb_mux;
++	u32				gctrl;
++	unsigned int			tries;	/* captures started for the current job */
+ 	struct drm_crtc			*self_timing_crtc;
+ 	struct drm_crtc_commit		*self_timing_commit;
+ 	struct completion		job_done;
+@@ -483,6 +490,38 @@
+ 	if (status & WB_STATUS_FINISH) {
+ 		ret = 0;
+ 		de33_wb_done++;
++	} else if (wb->tries < WB_MAX_TRIES &&
++		   (status & (WB_STATUS_OVERFLOW | WB_STATUS_TIMEOUT))) {
++		/*
++		 * The capture lost data on its way to memory: the
++		 * output FIFO could not drain to the memory bus fast
++		 * enough while other masters (e.g. a video decode)
++		 * used it. The picture is fine, so capture the next
++		 * frame instead of failing the job. The registers
++		 * stay programmed and no new job can be programmed
++		 * until this job completes (the commit path waits
++		 * for job_done), so only the start needs re-asserting.
++		 */
++		wb->tries++;
++		de33_wb_retries++;
++		de33_wb_status_fail = status;
++		if (status & WB_STATUS_OVERFLOW)
++			de33_wb_overflow++;
++		if (status & WB_STATUS_TIMEOUT)
++			de33_wb_timeout++;
++
++		writel(WB_STATUS_W1C, wb->regs + WB_STATUS);
++		if (wb->cfg->has_rcq) {
++			regmap_write(wb->top, DE33_RTWB_MUX, wb->rtwb_mux);
++			regmap_write(wb->top, DE33_RTWB_MUX,
++				     wb->rtwb_mux | DE33_RTWB_START);
++		} else {
++			writel(wb->gctrl, wb->regs + WB_GCTRL);
++			writel(wb->gctrl | WB_GCTRL_START,
++			       wb->regs + WB_GCTRL);
++		}
++
++		return IRQ_HANDLED;
+ 	} else {
+ 		ret = -EIO;
+ 		de33_wb_failed++;
+@@ -707,6 +746,7 @@
+ 		gctrl |= WB_GCTRL_PORT(port);
+ 	}
+ 	sun50i_wb_write(wb, WB_GCTRL, gctrl);
++	wb->gctrl = gctrl;
+ 
+ 	sun50i_wb_write(wb, WB_SIZE, (h - 1) << 16 | (w - 1));
+ 	sun50i_wb_write(wb, WB_CROP_COORD, 0);
+@@ -737,6 +777,7 @@
+ 
+ 	drm_writeback_queue_job(&wb->wb_conn, conn_state);
+ 	de33_wb_jobs++;
++	wb->tries = 1;
+ 
+ 	/* capture starts with the next frame */
+ 	if (wb->cfg->has_rcq) {
+-- 
+2.43.0
