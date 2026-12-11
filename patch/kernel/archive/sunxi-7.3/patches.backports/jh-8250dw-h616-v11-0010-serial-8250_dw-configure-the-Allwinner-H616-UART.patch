@@ -1,6 +1,6 @@
-From 2683ccf0b37f49624c91a2816609b5f3a2d4f3b9 Mon Sep 17 00:00:00 2001
+From 5224718b906649e131ea12ea19b5f97781e2e56b Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Fri, 4 Dec 2026 03:28:53 -0700
+Date: Thu, 10 Dec 2026 02:23:07 -0700
 Subject: [PATCH 10/11] serial: 8250_dw: configure the Allwinner H616 UART
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -23,6 +23,10 @@ has debug-divisor and RS485 control registers overlapping the optional
 DesignWare feature probes. Use the fixed configuration with BUSY-safe
 integer divisor programming and software RS485 handling.
 
+Keep the H616 UART in PIO. The generic DMA setup requests bursts of a
+quarter of the FIFO, or 64 transfers on H616; its DMA controller supports
+bursts of at most 16 transfers.
+
 Keep the UART clock enabled during termios changes with SKIP_SET_RATE.
 Its clock is a gate on the shared APB2 source rather than an independent
 baud-rate generator.
@@ -35,7 +39,7 @@ Tested-by: Kryštof Černý <cleverline1mc@gmail.com> # RK3328
  1 file changed, 34 insertions(+)
 
 diff --git a/drivers/tty/serial/8250/8250_dw.c b/drivers/tty/serial/8250/8250_dw.c
-index 928736f..1f8aca4 100644
+index f14ffa8..b24eb95 100644
 --- a/drivers/tty/serial/8250/8250_dw.c
 +++ b/drivers/tty/serial/8250/8250_dw.c
 @@ -61,6 +61,7 @@
@@ -78,7 +82,7 @@ index 928736f..1f8aca4 100644
  static int dw8250_probe(struct platform_device *pdev)
  {
  	struct uart_8250_port uart = {}, *up = &uart;
-@@ -871,6 +897,13 @@ static const struct dw8250_platform_data dw8250_dw_apb = {
+@@ -873,6 +899,13 @@ static const struct dw8250_platform_data dw8250_dw_apb = {
  	.usr_reg = DW_UART_USR,
  };
  
@@ -92,7 +96,7 @@ index 928736f..1f8aca4 100644
  static const struct dw8250_platform_data dw8250_octeon_3860_data = {
  	.usr_reg = OCTEON_UART_USR,
  	.quirks = DW_UART_QUIRK_OCTEON,
-@@ -917,6 +950,7 @@ static const struct dw8250_platform_data dw8250_ultrarisc_dp1000_data = {
+@@ -919,6 +952,7 @@ static const struct dw8250_platform_data dw8250_ultrarisc_dp1000_data = {
  
  static const struct of_device_id dw8250_of_match[] = {
  	{ .compatible = "snps,dw-apb-uart", .data = &dw8250_dw_apb },
