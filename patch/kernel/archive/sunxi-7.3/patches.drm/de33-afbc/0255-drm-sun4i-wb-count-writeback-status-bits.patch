@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 11 Dec 2026 09:00:00 +0000
+Subject: [PATCH 255/273] drm/sun4i: wb: count writeback status bits
+
+A capture the hardware cannot drain to the memory bus in time ends
+OVERFLOW and/or TIMEOUT instead of FINISH (DE3.0 spec 3.12.3) and
+reaches userspace only as a fence -EIO, with no record of which bit
+fired since the RCQ driver replaced the counters of the old driver.
+
+Count jobs, finishes and failures in the IRQ, split failures by the
+OVERFLOW and TIMEOUT bits, keep the raw status words, and count RCQ
+sync poll timeouts at commit. Read-only module parameters; no
+behaviour change.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun50i_wb.c | 38 ++++++++++++++++++++++++++++++--
+ 1 file changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun50i_wb.c b/drivers/gpu/drm/sun4i/sun50i_wb.c
+--- a/drivers/gpu/drm/sun4i/sun50i_wb.c
++++ b/drivers/gpu/drm/sun4i/sun50i_wb.c
+@@ -116,6 +116,33 @@
+ #define WB_RCQ_STATUS_W1C	GENMASK(3, 2)
+ #define WB_RCQ_CTL		0x10
+ 
++/*
++ * Writeback outcome counters, read-only module parameters. A capture
++ * that the hardware cannot drain to the memory bus in time ends with
++ * OVERFLOW and/or TIMEOUT instead of FINISH (DE3.0 spec 3.12.3) and
++ * reaches userspace only as a fence -EIO; these counters record
++ * which status bit fired.
++ */
++static unsigned int de33_wb_jobs;
++static unsigned int de33_wb_done;
++static unsigned int de33_wb_failed;
++static unsigned int de33_wb_overflow;
++static unsigned int de33_wb_timeout;
++static unsigned int de33_wb_other;
++static unsigned int de33_wb_status_last;
++static unsigned int de33_wb_status_fail;
++static unsigned int de33_wb_rcq_timeouts;
++
++module_param(de33_wb_jobs, uint, 0444);
++module_param(de33_wb_done, uint, 0444);
++module_param(de33_wb_failed, uint, 0444);
++module_param(de33_wb_overflow, uint, 0444);
++module_param(de33_wb_timeout, uint, 0444);
++module_param(de33_wb_other, uint, 0444);
++module_param(de33_wb_status_last, uint, 0444);
++module_param(de33_wb_status_fail, uint, 0444);
++module_param(de33_wb_rcq_timeouts, uint, 0444);
++
+ struct sun50i_wb_rcq_head {
+ 	u32 low_addr;
+ 	u32 len_hi;
+@@ -452,10 +479,21 @@
+ 	if (!(status & WB_STATUS_IRQ))
+ 		return IRQ_NONE;
+ 
+-	if (status & WB_STATUS_FINISH)
++	de33_wb_status_last = status;
++	if (status & WB_STATUS_FINISH) {
+ 		ret = 0;
+-	else
++		de33_wb_done++;
++	} else {
+ 		ret = -EIO;
++		de33_wb_failed++;
++		de33_wb_status_fail = status;
++		if (status & WB_STATUS_OVERFLOW)
++			de33_wb_overflow++;
++		if (status & WB_STATUS_TIMEOUT)
++			de33_wb_timeout++;
++		if (!(status & (WB_STATUS_OVERFLOW | WB_STATUS_TIMEOUT)))
++			de33_wb_other++;
++	}
+ 
+ 	writel(WB_STATUS_W1C, wb->regs + WB_STATUS);
+ 	if (wb->cfg->has_rcq)
+@@ -634,6 +672,7 @@
+ 			wb->self_timing_commit = NULL;
+ 		}
+ 		drm_writeback_signal_completion(&wb->wb_conn, -ETIMEDOUT);
++		de33_wb_failed++;
+ 	}
+ 	reinit_completion(&wb->job_done);
+ 
+@@ -697,6 +736,7 @@
+ 	writel(WB_STATUS_W1C, wb->regs + WB_STATUS);
+ 
+ 	drm_writeback_queue_job(&wb->wb_conn, conn_state);
++	de33_wb_jobs++;
+ 
+ 	/* capture starts with the next frame */
+ 	if (wb->cfg->has_rcq) {
+@@ -715,8 +755,10 @@
+ 		ret = readl_poll_timeout(wb->rcq + WB_RCQ_STATUS, status,
+ 					 status & WB_RCQ_STATUS_FINISH,
+ 					 10, 20000);
+-		if (ret)
++		if (ret) {
++			de33_wb_rcq_timeouts++;
+ 			drm_warn(conn->dev, "writeback RCQ sync timed out\n");
++		}
+ 		if (!external_timing)
+ 			sunxi_engine_commit(scrtc->engine, crtc, state);
+ 		regmap_write(wb->top, DE33_RTWB_MUX,
