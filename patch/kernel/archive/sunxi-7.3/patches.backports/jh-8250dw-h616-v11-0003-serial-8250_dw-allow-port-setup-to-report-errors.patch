@@ -1,6 +1,6 @@
-From 437a1d9e064573a24b4e45945d35d1b5aaeb901f Mon Sep 17 00:00:00 2001
+From 3c147806ff2a8f38e4fdc98531c25b504898905b Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Thu, 10 Dec 2026 13:24:28 +0000
+Date: Thu, 10 Dec 2026 02:23:00 -0700
 Subject: [PATCH 03/11] serial: 8250_dw: allow port setup to report errors
 
 Return a status from dw8250_setup_port() and propagate failures through

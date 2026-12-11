@@ -1,6 +1,6 @@
-From 54ebfaf86f353617c1e8c330365672d4266dcc46 Mon Sep 17 00:00:00 2001
+From b26b6c1b35af57650cb6c807b17c7288c4b737f3 Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Tue, 27 Oct 2026 11:10:57 -0600
+Date: Fri, 4 Dec 2026 02:45:17 -0700
 Subject: [PATCH 02/11] serial: 8250_dw: preserve BUSY-safe fractional divisor
  programming
 
@@ -23,8 +23,8 @@ fractional-divisor support so callers can use it for either kind of port.
 
 Fixes: a7b9ce39fbe4 ("serial: 8250_dw: Ensure BUSY is deasserted")
 Cc: stable@vger.kernel.org
-Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
 Reviewed-by: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
 ---
  drivers/tty/serial/8250/8250_dw.c    |  5 ++++-
  drivers/tty/serial/8250/8250_dwlib.c | 24 +++++++++++++++++++++---
