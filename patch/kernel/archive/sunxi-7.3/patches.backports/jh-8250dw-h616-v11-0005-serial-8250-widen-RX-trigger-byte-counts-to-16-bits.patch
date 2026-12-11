@@ -1,10 +1,7 @@
-From 09f6903865f29561cd33e4bb359e1c86522c64c5 Mon Sep 17 00:00:00 2001
+From b8609c54f6d37f73fd5c445c373ff2de75948802 Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Fri, 4 Dec 2026 03:28:48 -0700
+Date: Thu, 10 Dec 2026 02:23:02 -0700
 Subject: [PATCH 05/11] serial: 8250: widen RX trigger byte counts to 16 bits
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
 
 DesignWare UARTs can have 2048-byte FIFOs, with receive thresholds as
 large as 2046 bytes. The byte-sized threshold tables, setter argument and
@@ -13,17 +10,17 @@ sysfs parser cannot represent these values.
 Use u16 for the threshold tables and byte counts throughout the 8250
 conversion and sysfs paths, including the uart_port callback interface.
 Keep the FCR encoding byte-sized and preserve the existing threshold
-selection. The Moxa setter continues to validate against its 128-byte
-FIFO before writing the byte-sized trigger register.
+selection. TIOCSSERIAL can change the configured FIFO size, so check
+the Moxa trigger against both that size and its physical 128-byte FIFO
+before writing the byte-wide register or updating its cached value.
 
 Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
-Tested-by: Kryštof Černý <cleverline1mc@gmail.com> # RK3328
 ---
  drivers/tty/serial/8250/8250.h        |  2 +-
- drivers/tty/serial/8250/8250_mxpcie.c |  2 +-
+ drivers/tty/serial/8250/8250_mxpcie.c |  5 +++--
  drivers/tty/serial/8250/8250_port.c   | 12 ++++++------
  include/linux/serial_core.h           |  2 +-
- 4 files changed, 9 insertions(+), 9 deletions(-)
+ 4 files changed, 11 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/tty/serial/8250/8250.h b/drivers/tty/serial/8250/8250.h
 index cc7e1d7..7d0b233 100644
@@ -39,10 +36,18 @@ index cc7e1d7..7d0b233 100644
  };
  
 diff --git a/drivers/tty/serial/8250/8250_mxpcie.c b/drivers/tty/serial/8250/8250_mxpcie.c
-index bccb69f..36cb0de 100644
+index bccb69f..9a6c828 100644
 --- a/drivers/tty/serial/8250/8250_mxpcie.c
 +++ b/drivers/tty/serial/8250/8250_mxpcie.c
-@@ -256,7 +256,7 @@ static int mxpcie8250_get_rxtrig(struct uart_port *port)
+@@ -47,6 +47,7 @@
+ /* UART */
+ #define MOXA_PUART_BASE_BAUD		921600
+ #define MOXA_PUART_OFFSET		0x200
++#define MOXA_PUART_FIFO_SIZE		128
+ #define MOXA_PUART_TX_TRIG_DEFAULT	0
+ #define MOXA_PUART_RX_TRIG_DEFAULT	96
+ #define MOXA_PUART_RX_FLOW_LOW_DEFAULT	16
+@@ -256,11 +257,11 @@ static int mxpcie8250_get_rxtrig(struct uart_port *port)
  	return serial_port_in(port, MOXA_PUART_RTL);
  }
  
@@ -51,6 +56,11 @@ index bccb69f..36cb0de 100644
  {
  	struct mxpcie8250 *priv = dev_get_drvdata(port->dev);
  
+-	if (bytes > port->fifosize)
++	if (bytes > MOXA_PUART_FIFO_SIZE || bytes > port->fifosize)
+ 		return -EINVAL;
+ 
+ 	serial_port_out(port, MOXA_PUART_RTL, bytes);
 diff --git a/drivers/tty/serial/8250/8250_port.c b/drivers/tty/serial/8250/8250_port.c
 index 434ba23..fe5ddfd 100644
 --- a/drivers/tty/serial/8250/8250_port.c
