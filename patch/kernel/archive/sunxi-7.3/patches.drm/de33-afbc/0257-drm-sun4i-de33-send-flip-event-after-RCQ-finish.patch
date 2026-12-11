@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 23:15:42 +0000
+Subject: [PATCH 257/273] drm/sun4i: de33: send the flip event after the RCQ fetch
+
+The TCON vblank handler sends the flip event at the next vblank,
+before the RCQ fetch armed by the commit has landed. Clients then
+capture the next commit's frame, and the writeback sync poll caps
+flips at ~20 Hz.
+
+Hold the event on DE33-RCQ engines until the fetch finishes, and
+submit the writeback RCQ before waiting for the mixer fetch so both
+land in the same frame.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_crtc.c   | 64 +++++++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun4i_crtc.h   |  4 ++
+ drivers/gpu/drm/sun4i/sun50i_wb.c    | 10 +++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.c  |  9 ++++
+ drivers/gpu/drm/sun4i/sun8i_rdma.c   |  8 ++++
+ drivers/gpu/drm/sun4i/sun8i_rdma.h   |  1 +
+ drivers/gpu/drm/sun4i/sunxi_engine.h | 35 +++++++++++++++
+ 7 files changed, 125 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+index 725ede7..92b965a 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -47,11 +47,51 @@ static struct drm_encoder *sun4i_crtc_get_encoder(struct drm_crtc *crtc)
+ 	return NULL;
+ }
+ 
++static void sun4i_crtc_send_held_event(struct drm_crtc *crtc)
++{
++	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(crtc);
++	unsigned long flags;
++
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	if (scrtc->event) {
++		drm_crtc_send_vblank_event(crtc, scrtc->event);
++		drm_crtc_vblank_put(crtc);
++		scrtc->event = NULL;
++	}
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++}
++
++/* Poll until the RCQ fetch lands, then send the held flip event. */
++static enum hrtimer_restart sun4i_crtc_event_timer(struct hrtimer *timer)
++{
++	struct sun4i_crtc *scrtc = container_of(timer, struct sun4i_crtc,
++						event_timer);
++	struct drm_crtc *crtc = &scrtc->crtc;
++
++	if (sunxi_engine_rcq_finished(scrtc->engine) || ++scrtc->event_polls >= 400) {
++		if (!sunxi_engine_rcq_finished(scrtc->engine))
++			drm_warn(crtc->dev, "RCQ fetch not finished, sending flip event anyway\n");
++		sun4i_crtc_send_held_event(crtc);
++		return HRTIMER_NORESTART;
++	}
++
++	hrtimer_forward_now(timer, us_to_ktime(250));
++	return HRTIMER_RESTART;
++}
++
+ void sun4i_crtc_finish_page_flip(struct drm_crtc *crtc)
+ {
+ 	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(crtc);
+ 	unsigned long flags;
+ 
++	/*
++	 * Held events are sent by the RCQ watcher, not at the next vblank.
++	 * Self-timed (no_vblank) events still complete here.
++	 */
++	if (sunxi_engine_holds_event(scrtc->engine) &&
++	    crtc->state && !crtc->state->no_vblank)
++		return;
++
+ 	spin_lock_irqsave(&crtc->dev->event_lock, flags);
+ 	if (scrtc->event) {
+ 		drm_crtc_send_vblank_event(crtc, scrtc->event);
+@@ -100,7 +140,8 @@ static void sun4i_crtc_atomic_begin(struct drm_crtc *crtc,
+ 	struct sunxi_engine *engine = scrtc->engine;
+ 	unsigned long flags;
+ 
+-	if (crtc->state->event && !crtc->state->no_vblank) {
++	if (crtc->state->event && !crtc->state->no_vblank &&
++	    !sunxi_engine_holds_event(engine)) {
+ 		WARN_ON(drm_crtc_vblank_get(crtc) != 0);
+ 
+ 		spin_lock_irqsave(&dev->event_lock, flags);
+@@ -125,7 +166,21 @@ static void sun4i_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	if (!crtc->state->no_vblank)
+ 		sunxi_engine_commit(scrtc->engine, crtc, state);
+ 
+-	if (event && !crtc->state->no_vblank) {
++	if (event && !crtc->state->no_vblank &&
++	    sunxi_engine_holds_event(scrtc->engine)) {
++		unsigned long flags;
++
++		crtc->state->event = NULL;
++		WARN_ON(drm_crtc_vblank_get(crtc) != 0);
++
++		spin_lock_irqsave(&crtc->dev->event_lock, flags);
++		scrtc->event = event;
++		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++
++		scrtc->event_polls = 0;
++		hrtimer_start(&scrtc->event_timer, us_to_ktime(250),
++			      HRTIMER_MODE_REL);
++	} else if (event && !crtc->state->no_vblank) {
+ 		crtc->state->event = NULL;
+ 
+ 		spin_lock_irq(&crtc->dev->event_lock);
+@@ -173,6 +228,9 @@ static void sun4i_crtc_atomic_disable(struct drm_crtc *crtc,
+ 
+ 	sun4i_tcon_set_status(scrtc->tcon, encoder, false);
+ 
++	hrtimer_cancel(&scrtc->event_timer);
++	sun4i_crtc_send_held_event(crtc);
++
+ 	drm_crtc_vblank_off(crtc);
+ 
+ 	if (crtc->state->event && !crtc->state->active) {
+@@ -332,6 +390,8 @@ struct sun4i_crtc *sun4i_crtc_init(struct drm_device *drm,
+ 		return ERR_PTR(-ENOMEM);
+ 	scrtc->engine = engine;
+ 	scrtc->tcon = tcon;
++	hrtimer_setup(&scrtc->event_timer, sun4i_crtc_event_timer,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	/* Create our layers */
+ 	planes = sunxi_engine_layers_init(drm, engine);
+diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.h b/drivers/gpu/drm/sun4i/sun4i_crtc.h
+index 18d2e26..dd1462b 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.h
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.h
+@@ -9,9 +9,13 @@
+ #ifndef _SUN4I_CRTC_H_
+ #define _SUN4I_CRTC_H_
+ 
++#include <linux/hrtimer.h>
++
+ struct sun4i_crtc {
+ 	struct drm_crtc			crtc;
+ 	struct drm_pending_vblank_event	*event;
++	struct hrtimer			event_timer;
++	unsigned int			event_polls;
+ 
+ 	struct sunxi_engine		*engine;
+ 	struct sun4i_tcon		*tcon;
+diff --git a/drivers/gpu/drm/sun4i/sun50i_wb.c b/drivers/gpu/drm/sun4i/sun50i_wb.c
+index 2534989..bdeb402 100644
+--- a/drivers/gpu/drm/sun4i/sun50i_wb.c
++++ b/drivers/gpu/drm/sun4i/sun50i_wb.c
+@@ -787,12 +787,14 @@ static void sun50i_wb_atomic_commit(struct drm_connector *conn,
+ 
+ 		/*
+ 		 * Both the mixer and the writeback have their own register
+-		 * command queues, but they share one fetch engine.
+-		 * Triggering one queue while the other fetch is still in
+-		 * flight can corrupt either update, so serialize them.
++		 * command queues, but they share one fetch engine. Submit
++		 * the writeback queue first so both fetches land in the
++		 * same frame, then wait for the mixer fetch before starting
++		 * the capture: the capture must record the frame the mixer
++		 * commit latched, not the next one.
+ 		 */
+-		sunxi_engine_sync(scrtc->engine);
+ 		sun50i_wb_submit_rcq(wb);
++		sunxi_engine_sync(scrtc->engine);
+ 		ret = readl_poll_timeout(wb->rcq + WB_RCQ_STATUS, status,
+ 					 status & WB_RCQ_STATUS_FINISH,
+ 					 10, 20000);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index d7d46d4..22b6a31 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -993,6 +993,13 @@ static void sun8i_mixer_sync(struct sunxi_engine *engine)
+ 	sun8i_rdma_sync(mixer->rdma);
+ }
+ 
++static bool sun8i_mixer_rcq_finished(struct sunxi_engine *engine)
++{
++	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
++
++	return sun8i_rdma_finished(mixer->rdma);
++}
++
+ static void sun8i_mixer_wait_for_scanout(struct sunxi_engine *engine,
+ 					 struct drm_crtc *crtc)
+ {
+@@ -1069,6 +1076,8 @@ static int sun50i_mixer_atomic_check(struct sunxi_engine *engine,
+ 
+ static const struct sunxi_engine_ops sun50i_engine_ops = {
+ 	.sync			= sun8i_mixer_sync,
++	.hold_event		= true,
++	.rcq_finished		= sun8i_mixer_rcq_finished,
+ 	.atomic_check		= sun50i_mixer_atomic_check,
+ 	.commit			= sun8i_mixer_commit,
+ 	.layers_init		= sun50i_layers_init,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_rdma.c b/drivers/gpu/drm/sun4i/sun8i_rdma.c
+index e390e7c..23db950 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_rdma.c
++++ b/drivers/gpu/drm/sun4i/sun8i_rdma.c
+@@ -148,6 +148,14 @@ int sun8i_rdma_prepare(struct sun8i_rdma *rdma)
+ 	return 0;
+ }
+ 
++bool sun8i_rdma_finished(struct sun8i_rdma *rdma)
++{
++	if (!rdma->rcq_enabled || !rdma->rcq_armed)
++		return true;
++	return !!(readl(rdma->rcq - SUN8I_RCQ_STATUS_OFFSET) &
++		  SUN8I_RCQ_STATUS_FINISH);
++}
++
+ /* Wait until a previously triggered queue fetch was consumed. */
+ void sun8i_rdma_sync(struct sun8i_rdma *rdma)
+ {
+diff --git a/drivers/gpu/drm/sun4i/sun8i_rdma.h b/drivers/gpu/drm/sun4i/sun8i_rdma.h
+index ea2bac8..290fedf 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_rdma.h
++++ b/drivers/gpu/drm/sun4i/sun8i_rdma.h
+@@ -21,6 +21,7 @@ void sun8i_rdma_deinit(struct sun8i_rdma *rdma);
+ int sun8i_rdma_apply(struct sun8i_rdma *rdma);
+ void sun8i_rdma_sync(struct sun8i_rdma *rdma);
+ int sun8i_rdma_prepare(struct sun8i_rdma *rdma);
++bool sun8i_rdma_finished(struct sun8i_rdma *rdma);
+ 
+ struct sun8i_rdma_unit *
+ sun8i_rdma_add_unit(struct sun8i_rdma *rdma, void __iomem *base,
+diff --git a/drivers/gpu/drm/sun4i/sunxi_engine.h b/drivers/gpu/drm/sun4i/sunxi_engine.h
+index 3a59ccd..61f8a9e 100644
+--- a/drivers/gpu/drm/sun4i/sunxi_engine.h
++++ b/drivers/gpu/drm/sun4i/sunxi_engine.h
+@@ -36,6 +36,27 @@ struct sunxi_engine_ops {
+ 	 */
+ 	void (*sync)(struct sunxi_engine *engine);
+ 
++	/**
++	 * @hold_event:
++	 *
++	 * The flip event must be sent after the engine's register update
++	 * lands, not at the next TCON vblank. Engines using hardware
++	 * latching (DE33 RCQ) set this; the CRTC completes the event when
++	 * @rcq_finished reports the update done.
++	 */
++	bool hold_event;
++
++	/**
++	 * @rcq_finished:
++	 *
++	 * Report whether the register update armed by the last commit has
++	 * been fetched by the hardware. Only consulted when @hold_event
++	 * is set. Return true if no update is pending.
++	 *
++	 * This function is optional.
++	 */
++	bool (*rcq_finished)(struct sunxi_engine *engine);
++
+ 	/**
+ 	 * @wait_for_scanout:
+ 	 *
+@@ -203,6 +224,20 @@ sunxi_engine_sync(struct sunxi_engine *engine)
+ 		engine->ops->sync(engine);
+ }
+ 
++static inline bool
++sunxi_engine_holds_event(struct sunxi_engine *engine)
++{
++	return engine && engine->ops && engine->ops->hold_event;
++}
++
++static inline bool
++sunxi_engine_rcq_finished(struct sunxi_engine *engine)
++{
++	if (engine && engine->ops && engine->ops->rcq_finished)
++		return engine->ops->rcq_finished(engine);
++	return true;
++}
++
+ static inline void
+ sunxi_engine_wait_for_scanout(struct sunxi_engine *engine,
+ 			      struct drm_crtc *crtc)
+-- 
+2.55.0
+
