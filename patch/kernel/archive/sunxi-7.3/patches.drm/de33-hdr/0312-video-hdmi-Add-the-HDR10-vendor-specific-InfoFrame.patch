@@ -99,7 +99,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  EXPORT_SYMBOL(hdmi_forum_vendor_infoframe_pack);
  
-+
 +/**
 + * hdmi_hdr10plus_infoframe_init() - initialize an HDR10+ vendor
 + * specific infoframe
@@ -197,7 +196,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +
 +	/* Application version and targeted luminance in 32 cd/m2 steps */
 +	ptr[7] = (frame->application_version << 6) |
-+		 (min_t(u32, (frame->targeted_system_display_maximum_luminance + 16) / 32, 31) << 1);
++		 (min_t(u32,
++		  (frame->targeted_system_display_maximum_luminance + 16) / 32, 31) << 1);
 +
 +	ptr[8] = hdmi_hdr10plus_luminance_byte(frame->average_maxrgb);
 +

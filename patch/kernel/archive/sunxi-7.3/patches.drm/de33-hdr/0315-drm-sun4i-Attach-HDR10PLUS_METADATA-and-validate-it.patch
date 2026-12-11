@@ -47,11 +47,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	/* The AVI and DRM infoframes are only written on a mode set. */
  	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state) ||
  	    old_conn_state->colorspace != conn_state->colorspace ||
-@@ -159,6 +178,54 @@
+@@ -159,6 +178,53 @@
  	return input_fmt;
  }
  
-+
 +/**
 + * sun8i_dw_hdmi_hdr10plus_update() - write per-frame HDR10+ metadata
 + * @crtc: CRTC being flushed
@@ -102,7 +101,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static const struct drm_bridge_funcs sun8i_hdmi_enc_bridge_funcs = {
  	.attach = sun8i_hdmi_enc_attach,
  	.atomic_check = sun8i_hdmi_enc_atomic_check,
-@@ -491,6 +558,7 @@
+@@ -491,6 +557,7 @@
  
  	if (hdmi->quirks->use_drm_infoframe) {
  		drm_connector_attach_hdr_output_metadata_property(connector);
@@ -132,12 +131,13 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  /*
   * While this isn't really working in the DRM theory, in practice we
-@@ -121,6 +122,9 @@
+@@ -121,6 +122,10 @@
  
  	DRM_DEBUG_DRIVER("Committing plane changes\n");
  
 +	/* HDR10+ metadata goes with the frame being committed. */
-+	sun8i_dw_hdmi_hdr10plus_update(crtc, state);
++	if (!crtc->state->no_vblank)
++		sun8i_dw_hdmi_hdr10plus_update(crtc, state);
 +
  	/* Self-timed writeback commits the engine after arming writeback. */
  	if (!crtc->state->no_vblank)
