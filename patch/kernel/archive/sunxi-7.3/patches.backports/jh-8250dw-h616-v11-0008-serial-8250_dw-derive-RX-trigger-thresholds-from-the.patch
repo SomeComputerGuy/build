@@ -1,6 +1,6 @@
-From 7b43a59f434ac2c5f1be60367143b53022e7d143 Mon Sep 17 00:00:00 2001
+From c7910788b4c06f784bd712f33984b68288513b76 Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Fri, 4 Dec 2026 03:28:51 -0700
+Date: Thu, 10 Dec 2026 02:23:05 -0700
 Subject: [PATCH 08/11] serial: 8250_dw: derive RX trigger thresholds from the
  FIFO depth
 
@@ -21,15 +21,48 @@ reference before accessing the device, and propagate resume errors without
 changing the shadow or hardware. Update only the trigger field so changing
 the threshold preserves the FIFO contents.
 
+Enable runtime PM before registering the platform port: registration
+publishes rx_trig_bytes, and its first write must be able to acquire a
+reference even before probe returns. Hold the UART active throughout
+registration and disable runtime PM again if registration fails.
+
 The FCR mapping is documented in the DW_apb_uart databook, section 6,
 FIFO Control Register. The existing default FCR encoding is unchanged.
 
 Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
 ---
+ drivers/tty/serial/8250/8250_dw.c    | 12 ++--
  drivers/tty/serial/8250/8250_dwlib.c | 87 ++++++++++++++++++++++++++++
  drivers/tty/serial/8250/8250_dwlib.h |  2 +
- 2 files changed, 89 insertions(+)
+ 3 files changed, 96 insertions(+), 5 deletions(-)
 
+diff --git a/drivers/tty/serial/8250/8250_dw.c b/drivers/tty/serial/8250/8250_dw.c
+index 928736f..f14ffa8 100644
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -792,15 +792,17 @@ static int dw8250_probe(struct platform_device *pdev)
+ 	/* Use the BUSY-safe sequence for both integer and fractional divisors. */
+ 	p->set_divisor = dw8250_set_divisor;
+ 
+-	data->data.line = serial8250_register_8250_port(up);
+-	if (data->data.line < 0)
+-		return data->data.line;
+-
+ 	platform_set_drvdata(pdev, data);
+ 
++	/* Keep the port active while registration publishes its attributes. */
++	guard(pm_runtime_noresume)(dev);
+ 	pm_runtime_enable(dev);
+ 
+-	return 0;
++	data->data.line = serial8250_register_8250_port(up);
++	if (data->data.line < 0)
++		pm_runtime_disable(dev);
++
++	return data->data.line;
+ }
+ 
+ static void dw8250_remove(struct platform_device *pdev)
 diff --git a/drivers/tty/serial/8250/8250_dwlib.c b/drivers/tty/serial/8250/8250_dwlib.c
 index 60795ec..a0c1485 100644
 --- a/drivers/tty/serial/8250/8250_dwlib.c

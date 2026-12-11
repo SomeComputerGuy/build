@@ -1,6 +1,6 @@
-From 6c0f9350aa99a428eaf21ee83fd696aafe2c0d0a Mon Sep 17 00:00:00 2001
+From acb05becc4f523211b9a36a492f0ee8c2408c75a Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
-Date: Sat, 24 Oct 2026 14:05:57 -0600
+Date: Thu, 10 Dec 2026 01:54:39 -0700
 Subject: [PATCH 01/11] serial: 8250: clear RX trigger callbacks when removing
  a port
 
@@ -8,7 +8,8 @@ serial8250_unregister_port() removes the device supplied by a driver and
 normally re-registers the persistent slot as an unknown legacy port. The
 slot retains its RX trigger callbacks and sysfs attribute group, so the
 replacement rx_trig_bytes attribute can still call the removed driver's
-code. Unloading that driver leaves the callbacks pointing into freed
+code. Reading or writing this attribute does not require opening the
+port. Unloading the driver therefore leaves sysfs able to call into freed
 module text.
 
 Clear both callbacks after uart_remove_one_port() has drained the old
