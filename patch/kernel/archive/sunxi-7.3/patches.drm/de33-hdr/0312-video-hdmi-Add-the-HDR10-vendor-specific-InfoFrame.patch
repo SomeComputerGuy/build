@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Subject: [PATCH] video/hdmi: Add the HDR10+ vendor specific InfoFrame
+
+HDR10+ sinks take per-frame dynamic metadata (SMPTE ST 2094-40
+application 4, single window) in a vendor specific InfoFrame with
+OUI 0x90848b and a 27-byte payload. Add the struct and packer next
+to the HDMI Forum vendor InfoFrame; values above the wire ranges
+are saturated.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/include/linux/hdmi.h
++++ b/include/linux/hdmi.h
+@@ -58,6 +58,7 @@
+ 
+ #define HDMI_IEEE_OUI 0x000c03
+ #define HDMI_FORUM_IEEE_OUI 0xc45dd8
++#define HDR10PLUS_IEEE_OUI 0x90848b
+ #define HDMI_INFOFRAME_HEADER_SIZE  4
+ #define HDMI_AVI_INFOFRAME_SIZE    13
+ #define HDMI_SPD_INFOFRAME_SIZE    25
+@@ -65,6 +66,7 @@
+ #define HDMI_DRM_INFOFRAME_SIZE    26
+ #define HDMI_VENDOR_INFOFRAME_SIZE  4
+ #define HDMI_FORUM_VENDOR_INFOFRAME_SIZE  5
++#define HDMI_HDR10PLUS_VENDOR_INFOFRAME_SIZE  27
+ 
+ /*
+  * HDMI 1.3a table 5-14 states that the largest InfoFrame_length is 27,
+@@ -442,6 +444,55 @@
+ ssize_t hdmi_forum_vendor_infoframe_pack(struct hdmi_forum_vendor_infoframe *frame,
+ 					 void *buffer, size_t size);
+ 
++/**
++ * struct hdmi_hdr10plus_infoframe - HDR10+ vendor specific InfoFrame
++ * @type: HDMI_INFOFRAME_TYPE_VENDOR
++ * @version: InfoFrame version, 1
++ * @length: payload length, HDMI_HDR10PLUS_VENDOR_INFOFRAME_SIZE
++ * @oui: HDR10PLUS_IEEE_OUI
++ * @targeted_system_display_maximum_luminance: in cd/m2
++ * @average_maxrgb: 0..100000 in units of 1e-5
++ * @distribution_values: 0..100000 in units of 1e-5, except element 2
++ *	with @application_version 1: percentage 0..100, 255 unavailable
++ * @knee_point_x: 0..4095
++ * @knee_point_y: 0..4095
++ * @bezier_curve_anchors: 0..1023
++ * @application_version: 0 or 1
++ * @tone_mapping_flag: knee point and anchors are sent
++ * @num_bezier_curve_anchors: 0..9
++ * @graphics_overlay_flag: metadata includes graphics overlays
++ * @no_delay_flag: metadata applies to the frame it is sent with
++ *
++ * The HDR10+ vendor specific InfoFrame (OUI 0x90848b) carries the
++ * per-frame dynamic metadata of SMPTE ST 2094-40 application 4 for a
++ * single processing window. Values above the wire ranges are
++ * saturated when packing.
++ */
++struct hdmi_hdr10plus_infoframe {
++	enum hdmi_infoframe_type type;
++	unsigned char version;
++	unsigned char length;
++	unsigned int oui;
++	u32 targeted_system_display_maximum_luminance;
++	u32 average_maxrgb;
++	u32 distribution_values[9];
++	u16 knee_point_x;
++	u16 knee_point_y;
++	u16 bezier_curve_anchors[9];
++	u8 application_version;
++	bool tone_mapping_flag;
++	u8 num_bezier_curve_anchors;
++	bool graphics_overlay_flag;
++	bool no_delay_flag;
++};
++
++int hdmi_hdr10plus_infoframe_init(struct hdmi_hdr10plus_infoframe *frame);
++int hdmi_hdr10plus_infoframe_check(struct hdmi_hdr10plus_infoframe *frame);
++ssize_t hdmi_hdr10plus_infoframe_pack_only(const struct hdmi_hdr10plus_infoframe *frame,
++					   void *buffer, size_t size);
++ssize_t hdmi_hdr10plus_infoframe_pack(struct hdmi_hdr10plus_infoframe *frame,
++				      void *buffer, size_t size);
++
+ union hdmi_vendor_any_infoframe {
+ 	struct {
+ 		enum hdmi_infoframe_type type;
+@@ -451,6 +502,7 @@
+ 	} any;
+ 	struct hdmi_vendor_infoframe hdmi;
+ 	struct hdmi_forum_vendor_infoframe hdmi_forum;
++	struct hdmi_hdr10plus_infoframe hdr10plus;
+ };
+ 
+ /**
+--- a/drivers/video/hdmi.c
++++ b/drivers/video/hdmi.c
+@@ -810,6 +810,161 @@
+ }
+ EXPORT_SYMBOL(hdmi_forum_vendor_infoframe_pack);
+ 
++/**
++ * hdmi_hdr10plus_infoframe_init() - initialize an HDR10+ vendor
++ * specific infoframe
++ * @frame: HDR10+ vendor specific infoframe
++ *
++ * Returns 0 on success or a negative error code on failure.
++ */
++int hdmi_hdr10plus_infoframe_init(struct hdmi_hdr10plus_infoframe *frame)
++{
++	memset(frame, 0, sizeof(*frame));
++
++	frame->type = HDMI_INFOFRAME_TYPE_VENDOR;
++	frame->version = 1;
++	frame->oui = HDR10PLUS_IEEE_OUI;
++	frame->length = HDMI_HDR10PLUS_VENDOR_INFOFRAME_SIZE;
++
++	return 0;
++}
++EXPORT_SYMBOL(hdmi_hdr10plus_infoframe_init);
++
++static int
++hdmi_hdr10plus_infoframe_check_only(const struct hdmi_hdr10plus_infoframe *frame)
++{
++	if (frame->type != HDMI_INFOFRAME_TYPE_VENDOR ||
++	    frame->version != 1 ||
++	    frame->oui != HDR10PLUS_IEEE_OUI ||
++	    frame->length != HDMI_HDR10PLUS_VENDOR_INFOFRAME_SIZE)
++		return -EINVAL;
++
++	return 0;
++}
++
++/**
++ * hdmi_hdr10plus_infoframe_check() - check an HDR10+ vendor specific
++ * infoframe
++ * @frame: HDR10+ vendor specific infoframe
++ *
++ * Returns 0 on success or a negative error code on failure.
++ */
++int hdmi_hdr10plus_infoframe_check(struct hdmi_hdr10plus_infoframe *frame)
++{
++	frame->length = HDMI_HDR10PLUS_VENDOR_INFOFRAME_SIZE;
++
++	return hdmi_hdr10plus_infoframe_check_only(frame);
++}
++EXPORT_SYMBOL(hdmi_hdr10plus_infoframe_check);
++
++/* HDR10+ luminance statistics are sent in 16 cd/m2 steps. */
++static u8 hdmi_hdr10plus_luminance_byte(u32 value)
++{
++	return min_t(u32, (value / 10 + 8) / 16, 255);
++}
++
++/**
++ * hdmi_hdr10plus_infoframe_pack_only() - write an HDR10+ vendor
++ * specific infoframe to binary buffer
++ * @frame: HDR10+ vendor specific infoframe
++ * @buffer: destination buffer
++ * @size: size of buffer
++ *
++ * Packs the information contained in the @frame structure into a binary
++ * representation that can be written into the corresponding controller
++ * registers. Also computes the checksum.
++ *
++ * Returns the number of bytes packed into the binary buffer or a negative
++ * error code on failure.
++ */
++ssize_t hdmi_hdr10plus_infoframe_pack_only(const struct hdmi_hdr10plus_infoframe *frame,
++					   void *buffer, size_t size)
++{
++	u8 *ptr = buffer;
++	size_t length;
++	int i, ret;
++
++	ret = hdmi_hdr10plus_infoframe_check_only(frame);
++	if (ret)
++		return ret;
++
++	length = HDMI_INFOFRAME_HEADER_SIZE + frame->length;
++
++	if (size < length)
++		return -ENOSPC;
++
++	memset(buffer, 0, size);
++
++	ptr[0] = frame->type;
++	ptr[1] = frame->version;
++	ptr[2] = frame->length;
++	ptr[3] = 0; /* checksum */
++
++	/* HDR10+ OUI */
++	ptr[4] = 0x8b;
++	ptr[5] = 0x84;
++	ptr[6] = 0x90;
++
++	/* Application version and targeted luminance in 32 cd/m2 steps */
++	ptr[7] = (frame->application_version << 6) |
++		 (min_t(u32,
++		  (frame->targeted_system_display_maximum_luminance + 16) / 32, 31) << 1);
++
++	ptr[8] = hdmi_hdr10plus_luminance_byte(frame->average_maxrgb);
++
++	for (i = 0; i < 9; i++) {
++		if (frame->application_version == 1 && i == 2)
++			ptr[9 + i] = frame->distribution_values[i];
++		else
++			ptr[9 + i] = hdmi_hdr10plus_luminance_byte(frame->distribution_values[i]);
++	}
++
++	if (frame->tone_mapping_flag) {
++		u32 knee_x = min_t(u32, (frame->knee_point_x + 2) / 4, 1023);
++		u32 knee_y = min_t(u32, (frame->knee_point_y + 2) / 4, 1023);
++
++		ptr[18] = (frame->num_bezier_curve_anchors << 4) | (knee_x >> 6);
++		ptr[19] = ((knee_x & 63) << 2) | (knee_y >> 8);
++		ptr[20] = knee_y & 0xff;
++
++		for (i = 0; i < frame->num_bezier_curve_anchors && i < 9; i++)
++			ptr[21 + i] = min_t(u32, (frame->bezier_curve_anchors[i] + 2) / 4, 255);
++	}
++
++	if (frame->graphics_overlay_flag)
++		ptr[30] |= BIT(7);
++	if (frame->no_delay_flag)
++		ptr[30] |= BIT(6);
++
++	hdmi_infoframe_set_checksum(buffer, length);
++
++	return length;
++}
++EXPORT_SYMBOL(hdmi_hdr10plus_infoframe_pack_only);
++
++/**
++ * hdmi_hdr10plus_infoframe_pack() - check an HDR10+ vendor specific
++ * infoframe, and write it to binary buffer
++ * @frame: HDR10+ vendor specific infoframe
++ * @buffer: destination buffer
++ * @size: size of buffer
++ *
++ * Returns the number of bytes packed into the binary buffer or a negative
++ * error code on failure.
++ */
++ssize_t hdmi_hdr10plus_infoframe_pack(struct hdmi_hdr10plus_infoframe *frame,
++				      void *buffer, size_t size)
++{
++	int ret;
++
++	ret = hdmi_hdr10plus_infoframe_check(frame);
++	if (ret)
++		return ret;
++
++	return hdmi_hdr10plus_infoframe_pack_only(frame, buffer, size);
++}
++EXPORT_SYMBOL(hdmi_hdr10plus_infoframe_pack);
++
+ static int
+ hdmi_vendor_any_infoframe_check_only(const union hdmi_vendor_any_infoframe *frame)
+ {
+@@ -981,6 +1136,8 @@
+ 		return hdmi_vendor_infoframe_check(&frame->hdmi);
+ 	case HDMI_FORUM_IEEE_OUI:
+ 		return hdmi_forum_vendor_infoframe_check(&frame->hdmi_forum);
++	case HDR10PLUS_IEEE_OUI:
++		return hdmi_hdr10plus_infoframe_check(&frame->hdr10plus);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1005,6 +1162,9 @@
+ 	case HDMI_FORUM_IEEE_OUI:
+ 		return hdmi_forum_vendor_infoframe_pack_only(&frame->hdmi_forum,
+ 							     buffer, size);
++	case HDR10PLUS_IEEE_OUI:
++		return hdmi_hdr10plus_infoframe_pack_only(&frame->hdr10plus,
++							  buffer, size);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1629,6 +1789,10 @@
+ 	hdmi_infoframe_log_header(level, dev,
+ 				  (const struct hdmi_any_infoframe *)frame);
+ 
++	if (frame->any.oui == HDR10PLUS_IEEE_OUI) {
++		hdmi_log("    HDR10+ vendor specific infoframe\n");
++		return;
++	}
+ 	if (frame->any.oui == HDMI_FORUM_IEEE_OUI) {
+ 		hdmi_log("    HDMI Forum vendor specific infoframe\n");
+ 		hdmi_log("    ALLM mode: %s\n", str_on_off(frame->hdmi_forum.allm));

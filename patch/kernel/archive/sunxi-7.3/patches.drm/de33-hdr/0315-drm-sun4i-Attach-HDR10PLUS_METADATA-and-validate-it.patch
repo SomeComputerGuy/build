@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Subject: [PATCH] drm/sun4i: Attach HDR10PLUS_METADATA and validate it
+
+Attach the HDR10+ dynamic metadata property next to
+HDR_OUTPUT_METADATA on the H616 HDMI connector and validate the
+blob in atomic_check (sink VSVDB, field ranges). Clearing the
+property forces a mode set to restore the regular vendor
+InfoFrame; per-frame changes are written from the CRTC atomic
+flush, before the frame they describe is latched.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -10,6 +10,7 @@
+ #include <linux/platform_device.h>
+ 
+ #include <drm/drm_atomic_state_helper.h>
++#include <drm/display/drm_hdmi_helper.h>
+ #include <drm/drm_bridge_connector.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_managed.h>
+@@ -63,6 +64,24 @@
+ 		drm_atomic_get_old_connector_state(conn_state->state,
+ 						   conn_state->connector);
+ 
++	if (conn_state->hdr10plus_metadata) {
++		int ret = drm_connector_hdr10plus_metadata_check(conn_state->connector,
++								 conn_state);
++
++		if (ret)
++			return ret;
++	}
++
++	/*
++	 * Removing HDR10+ metadata must restore the regular vendor
++	 * InfoFrame in the VSD slot, which only a mode set does.
++	 * Changes with metadata present are written by
++	 * sun8i_dw_hdmi_hdr10plus_update() from the CRTC flush, so
++	 * they must not force a mode set.
++	 */
++	if (old_conn_state->hdr10plus_metadata && !conn_state->hdr10plus_metadata)
++		crtc_state->mode_changed = true;
++
+ 	/* The AVI and DRM infoframes are only written on a mode set. */
+ 	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state) ||
+ 	    old_conn_state->colorspace != conn_state->colorspace ||
+@@ -168,6 +187,54 @@
+ 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
+ };
+ 
++/**
++ * sun8i_dw_hdmi_hdr10plus_update() - write per-frame HDR10+ metadata
++ * @crtc: CRTC being flushed
++ * @state: atomic commit state
++ *
++ * Called from the CRTC atomic flush, before the frame described by
++ * the new connector state is latched. Rewrites the dw-hdmi VSD slot
++ * with the HDR10+ InfoFrame when the metadata changed in this
++ * commit. A no-op without HDR10+ metadata or on other outputs.
++ */
++void sun8i_dw_hdmi_hdr10plus_update(struct drm_crtc *crtc,
++				    struct drm_atomic_commit *state)
++{
++	struct drm_connector *connector;
++	struct drm_connector_state *conn_state;
++	int i;
++
++	for_each_new_connector_in_state(state, connector, conn_state, i) {
++		struct drm_connector_state *old_conn_state;
++		struct sun8i_dw_hdmi *hdmi;
++		struct drm_bridge *bridge;
++
++		if (conn_state->crtc != crtc || !conn_state->hdr10plus_metadata ||
++		    !conn_state->best_encoder)
++			continue;
++
++		bridge = drm_bridge_chain_get_first_bridge(conn_state->best_encoder);
++		if (!bridge)
++			continue;
++
++		if (bridge->funcs != &sun8i_hdmi_enc_bridge_funcs) {
++			drm_bridge_put(bridge);
++			continue;
++		}
++
++		hdmi = bridge_to_sun8i_dw_hdmi(bridge);
++
++		old_conn_state = drm_atomic_get_old_connector_state(state, connector);
++		if (!old_conn_state ||
++		    !drm_connector_atomic_hdr10plus_metadata_equal(old_conn_state,
++								     conn_state))
++			dw_hdmi_write_hdr10plus_infoframe(hdmi->hdmi, conn_state);
++
++		drm_bridge_put(bridge);
++	}
++}
++
++
+ static void
+ sun8i_dw_hdmi_encoder_atomic_mode_set(struct drm_encoder *encoder,
+ 				      struct drm_crtc_state *crtc_state,
+@@ -491,6 +558,7 @@
+ 
+ 	if (hdmi->quirks->use_drm_infoframe) {
+ 		drm_connector_attach_hdr_output_metadata_property(connector);
++		drm_connector_attach_hdr10plus_metadata_property(connector);
+ 
+ 		/*
+ 		 * BT.2020 constant luminance needs Y computed from linear
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+@@ -206,6 +206,9 @@
+ 
+ struct sun8i_hdmi_phy *sun8i_hdmi_phy_get(struct device_node *node);
+ 
++void sun8i_dw_hdmi_hdr10plus_update(struct drm_crtc *crtc,
++				    struct drm_atomic_commit *state);
++
+ int sun8i_hdmi_phy_init(struct sun8i_hdmi_phy *phy);
+ void sun8i_hdmi_phy_deinit(struct sun8i_hdmi_phy *phy);
+ void sun8i_hdmi_phy_set_ops(struct sun8i_hdmi_phy *phy,
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -30,6 +30,7 @@
+ #include "sun4i_drv.h"
+ #include "sunxi_engine.h"
+ #include "sun4i_tcon.h"
++#include "sun8i_dw_hdmi.h"
+ 
+ /*
+  * While this isn't really working in the DRM theory, in practice we
+@@ -121,6 +122,10 @@
+ 
+ 	DRM_DEBUG_DRIVER("Committing plane changes\n");
+ 
++	/* HDR10+ metadata goes with the frame being committed. */
++	if (!crtc->state->no_vblank)
++		sun8i_dw_hdmi_hdr10plus_update(crtc, state);
++
+ 	/* Self-timed writeback commits the engine after arming writeback. */
+ 	if (!crtc->state->no_vblank)
+ 		sunxi_engine_commit(scrtc->engine, crtc, state);
