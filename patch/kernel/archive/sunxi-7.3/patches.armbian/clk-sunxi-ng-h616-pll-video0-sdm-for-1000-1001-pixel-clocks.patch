@@ -1,0 +1,88 @@
+From 06d66f4b7d60561a04a0f552762210b4485d17db Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 08:58:25 +0000
+Subject: [PATCH] clk: sunxi-ng: h616: Hit the 1000/1001 HDMI pixel clocks with
+ PLL SDM
+
+The closest integer rate for 296703000 Hz is 296571428 Hz (-443 ppm),
+which drifts against 119.88 Hz content and drops frames.
+
+The manual documents a constant fractional-N offset for PLL_VIDEO0
+PAT0 with WAVE_STEP=0 (3.3.3.9, 3.3.5.21), as used for PLL_AUDIO.
+Add SDM entries for the 74176/148352/296703/593407 kHz pixel clocks
+at a divider of 1; all other rates keep the integer closest rate.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/clk/sunxi-ng/ccu-sun50i-h616.c | 35 +++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
+index db4dbc387a15..13300e4f425f 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
++++ b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
+@@ -130,20 +130,41 @@ static struct ccu_nkmp pll_gpu_clk = {
+ /*
+  * For Video PLLs, the output divider is described as "used for testing"
+  * in the user manual. So it's not modelled and forced to 0.
++ *
++ * The PAT0 pattern below derives from the manual's spread spectrum
++ * formula (3.3.3.9): with WAVE_STEP=0 the pattern is a constant
++ * fractional-N offset, fVCO = 24MHz * (N + WAVE_BOT/2^17) / M1, the
++ * same construction as the manual's PLL_AUDIO examples (3.3.5.12).
++ * The rates are the 4x VCO rates that give the 1000/1001 pixel clocks
++ * 74176, 148352, 296703 and 593407 kHz at a divider of 1: 74176 and
++ * 148352 kHz on the 1x output (VCO = 4 * pixel), the other two on the
++ * 4x output (VCO = pixel).
+  */
++static struct ccu_sdm_setting pll_video0_sdm_table[] = {
++	{ .rate = 296703000, .pattern = 0xe000b9aa, .m = 1, .n = 12 },
++	{ .rate = 296704000, .pattern = 0xe000b9af, .m = 1, .n = 12 },
++	{ .rate = 593407000, .pattern = 0xe0017359, .m = 1, .n = 24 },
++	{ .rate = 593408000, .pattern = 0xe001735f, .m = 1, .n = 24 },
++};
++
+ #define SUN50I_H616_PLL_VIDEO0_REG	0x040
++#define SUN50I_H616_PLL_VIDEO0_PAT0_REG	0x140
+ static struct ccu_nm pll_video0_clk = {
+ 	.enable		= BIT(27),
+ 	.lock		= BIT(28),
+ 	.n		= _SUNXI_CCU_MULT_MIN(8, 8, 12),
+ 	.m		= _SUNXI_CCU_DIV(1, 1), /* input divider */
++	.sdm		= _SUNXI_CCU_SDM(pll_video0_sdm_table,
++					 BIT(24), SUN50I_H616_PLL_VIDEO0_PAT0_REG,
++					 BIT(31)),
+ 	.fixed_post_div	= 4,
+ 	.min_rate	= 288000000,
+ 	.max_rate	= 2400000000UL,
+ 	.common		= {
+ 		.reg		= 0x040,
+ 		.features	= CCU_FEATURE_FIXED_POSTDIV |
+-				  CCU_FEATURE_CLOSEST_RATE,
++				  CCU_FEATURE_CLOSEST_RATE |
++				  CCU_FEATURE_SIGMA_DELTA_MOD,
+ 		.hw.init	= CLK_HW_INIT("pll-video0", "osc24M",
+ 					      &ccu_nm_ops,
+ 					      CLK_SET_RATE_UNGATE),
+@@ -1208,6 +1229,18 @@ static int sun50i_h616_ccu_probe(struct platform_device *pdev)
+ 		writel(val, reg + pll_video_regs[i]);
+ 	}
+ 
++	/*
++	 * Start pll-video0 with SDM off, so its rate reads back from the
++	 * N/M1 factors until the first rate set enables a table pattern.
++	 */
++	val = readl(reg + SUN50I_H616_PLL_VIDEO0_REG);
++	val &= ~BIT(24);
++	writel(val, reg + SUN50I_H616_PLL_VIDEO0_REG);
++
++	val = readl(reg + SUN50I_H616_PLL_VIDEO0_PAT0_REG);
++	val &= ~BIT(31);
++	writel(val, reg + SUN50I_H616_PLL_VIDEO0_PAT0_REG);
++
+ 	/*
+ 	 * Force OHCI 12M clock sources to 00 (12MHz divided from 48MHz)
+ 	 *
+-- 
+2.55.0
+
