@@ -1,34 +1,50 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 1 Dec 2026 08:30:00 +0000
-Subject: [PATCH] media: cedrus: h265: take the picture size from the SPS
+Subject: [PATCH] media: staging: cedrus: h265: take the picture size from the SPS
 
-The decoded picture size register is programmed from the OUTPUT format.
-When that format is taller than the stream, the engine waits for CTB
-rows the bitstream never brings, reads past its buffers and times out.
+The decoded picture size register is programmed from the OUTPUT
+format, which is the size userspace negotiated, not the size in the
+stream. When the two differ, the engine is told to decode a different
+picture than the bitstream carries: with a taller OUTPUT format it
+waits for CTB rows the bitstream never brings. The vendor decoder
+programs the register from the SPS, and other HEVC drivers take the
+picture size from the SPS and only reject an SPS that does not fit
+the buffers. cedrus_check_pic_size() already rejects an SPS past the
+OUTPUT format padded to 16 pixels, which is the padding the buffers
+are sized with, and it covers the case where the SPS control is set
+before the CAPTURE queue is busy.
 
-Program the size from the SPS, as the vendor decoder does, and fail the
-job when the SPS does not fit the buffers.
+Program the register from the SPS. Size the MV column buffer from
+the SPS CTB grid too: it counts CTBs, and within the 16-pixel padding
+above the SPS can have a CTB column or row more than the OUTPUT
+format.
+
+Tested on an H616 (Orange Pi Zero 2): with the OUTPUT and CAPTURE
+formats set 64 lines taller than the stream, nine H.265 streams
+(8/10-bit, CTB sizes 16/32/64) and 26 HEVC conformance vectors decode
+with the same frame hashes as the software decode, with no IOMMU
+faults and no watchdog timeouts. The 64-pixels-wider case and the MV
+column sizing are covered by the board job packaged with this series.
 
 Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
-@@ -458,6 +458,10 @@
- 	if (!sps->pic_width_in_luma_samples || !sps->pic_height_in_luma_samples)
- 		return -EINVAL;
+@@ -470,8 +470,8 @@
  
-+	if (sps->pic_width_in_luma_samples > ALIGN(ctx->src_fmt.width, 16) ||
-+	    sps->pic_height_in_luma_samples > ALIGN(ctx->src_fmt.height, 16))
-+		return -EINVAL;
-+
- 	log2_max_luma_coding_block_size =
- 		sps->log2_min_luma_coding_block_size_minus3 + 3 +
- 		sps->log2_diff_max_min_luma_coding_block_size;
-@@ -754,8 +758,8 @@
+ 	/* MV column buffer size and allocation. */
+ 	mv_col_buf_need =
+-		DIV_ROUND_UP(ctx->src_fmt.width, ctb_size_luma) *
+-		DIV_ROUND_UP(ctx->src_fmt.height, ctb_size_luma) *
++		DIV_ROUND_UP(sps->pic_width_in_luma_samples, ctb_size_luma) *
++		DIV_ROUND_UP(sps->pic_height_in_luma_samples, ctb_size_luma) *
+ 		CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
+ 	if ((size_t)cedrus_buf->codec.h265.mv_col_buf_size < mv_col_buf_need) {
+ 		if (cedrus_buf->codec.h265.mv_col_buf_size > 0) {
+@@ -767,8 +767,8 @@
  
  	/* Decoded picture size. */
  
