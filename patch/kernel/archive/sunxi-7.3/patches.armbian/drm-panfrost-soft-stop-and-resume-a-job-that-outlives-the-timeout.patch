@@ -47,8 +47,9 @@ stop-only path. Those hunks are W=1 only in this version; a board
 rerun is packaged (w2pf PF legs).
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c | 190 ++++++++++++++++++++++++++++----
+ drivers/gpu/drm/panfrost/panfrost_job.h |   1 +
  drivers/gpu/drm/panfrost/panfrost_mmu.c |   1 +
- 2 files changed, 167 insertions(+), 24 deletions(-)
+ 3 files changed, 168 insertions(+), 24 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
 index 6171f2b..e682d78 100644
@@ -325,6 +326,18 @@ index 6171f2b..e682d78 100644
  	pm_runtime_put_autosuspend(pfdev->base.dev);
  }
  
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
+index 0ed45e28b..66eeecf39 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.h
++++ b/drivers/gpu/drm/panfrost/panfrost_job.h
+@@ -41,6 +41,7 @@ struct panfrost_job {
+ 	bool started;
+ 	ktime_t start_time;
+ 	u64 start_cycles;
++	ktime_t soft_stop_since;
+ };
+
+ struct panfrost_js_ctx {
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index 5120797..47eeefd 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
