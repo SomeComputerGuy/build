@@ -17,14 +17,14 @@ Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 21 ++++++++++++++++-----
- 1 file changed, 16 insertions(+), 5 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 377a739..6e9c65b 100644
+index 3762af3..ca737a9 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -259,6 +259,20 @@ static int panfrost_mmu_cfg_init(struct panfrost_mmu *mmu,
+@@ -259,6 +259,21 @@ static int panfrost_mmu_cfg_init(struct panfrost_mmu *mmu,
  	}
  }
  
@@ -37,7 +37,8 @@ index 377a739..6e9c65b 100644
 +
 +	pfdev->as_faulty_mask &= ~mask;
 +	mmu_write(pfdev, MMU_INT_CLEAR, mask);
-+	mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
++	if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended))
++		mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
 +
 +	return true;
 +}
@@ -45,7 +46,7 @@ index 377a739..6e9c65b 100644
  int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
  {
  	int as;
-@@ -268,7 +282,6 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+@@ -268,7 +283,6 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
  	as = mmu->as;
  	if (as >= 0) {
  		int en = atomic_inc_return(&mmu->as_count);
@@ -53,7 +54,7 @@ index 377a739..6e9c65b 100644
  
  		/*
  		 * AS can be retained by active jobs or a perfcnt context,
-@@ -278,14 +291,11 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+@@ -278,15 +292,11 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
  
  		list_move(&mmu->list, &pfdev->as_lru_list);
  
@@ -65,11 +66,12 @@ index 377a739..6e9c65b 100644
  			 */
 -			pfdev->as_faulty_mask &= ~mask;
 -			mmu_write(pfdev, MMU_INT_CLEAR, mask);
--			mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
+-			if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended))
+-				mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
  			panfrost_mmu_enable(pfdev, mmu);
  		}
  
-@@ -323,6 +333,7 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+@@ -324,6 +334,7 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
  		"Assigned AS%d to mmu %p, alloc_mask=%lx",
  		as, mmu, pfdev->as_alloc_mask);
  

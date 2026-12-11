@@ -29,20 +29,18 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 70fa751..289cbac 100644
+index f384474..3762af3 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -283,9 +283,9 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
+@@ -283,10 +283,10 @@ int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu)
  			 * disabled. We need to re-enable the MMU after
  			 * clearing+unmasking the AS interrupts.
  			 */
 +			pfdev->as_faulty_mask &= ~mask;
  			mmu_write(pfdev, MMU_INT_CLEAR, mask);
- 			mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
+ 			if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended))
+ 				mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
 -			pfdev->as_faulty_mask &= ~mask;
  			panfrost_mmu_enable(pfdev, mmu);
  		}
  
--- 
-2.55.0
-
