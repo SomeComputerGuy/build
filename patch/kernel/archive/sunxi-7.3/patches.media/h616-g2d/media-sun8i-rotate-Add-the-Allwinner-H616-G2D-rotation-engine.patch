@@ -33,7 +33,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #define ROTATE_GLB_CTL			0x00
  #define ROTATE_GLB_CTL_START			BIT(31)
  #define ROTATE_GLB_CTL_RESET			BIT(30)
-@@ -101,6 +108,13 @@
+@@ -101,6 +108,15 @@
  #define ROTATE_MAX_WIDTH	4096U
  #define ROTATE_MAX_HEIGHT	4096U
  
@@ -42,6 +42,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	unsigned int	max_height;
 +	/* rotation core inside a G2D block, gated by the G2D TOP registers */
 +	bool		g2d_top;
++	bool		keep_yuv_layout;
++	bool		no_packed_yuv;
 +};
 +
  struct rotate_ctx {
@@ -202,7 +204,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  err_mod_clk:
  	clk_disable_unprepare(dev->mod_clk);
  err_bus_clk:
-@@ -879,16 +917,42 @@
+@@ -879,16 +917,44 @@
  {
  	struct rotate_dev *dev = dev_get_drvdata(device);
  
@@ -231,6 +233,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	.max_width	= 2048,
 +	.max_height	= 2048,
 +	.g2d_top	= true,
++	.keep_yuv_layout = true,
++	.no_packed_yuv	= true,
 +};
 +
  static const struct of_device_id rotate_dt_match[] = {
