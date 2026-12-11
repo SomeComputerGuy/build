@@ -1,7 +1,7 @@
-From 9ebe567cfa5cb650f366d92a7c970aea535b7cb1 Mon Sep 17 00:00:00 2001
+From 2e38d9378ffdd80e555d235d2fd891c8d5fb084a Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 22:59:24 +0000
-Subject: [PATCH] spi: don't enter reclaim when mapping a transfer
+Date: Fri, 11 Dec 2026 09:26:18 +0000
+Subject: [PATCH 1/2] spi: don't enter reclaim when mapping a transfer
 
 spi_map_buf_attrs() runs in the SPI pump under the controller
 io_mutex, both in the submitting task and in the pump kthread.
@@ -30,10 +30,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/drivers/spi/spi.c b/drivers/spi/spi.c
-index c0bce20..87f6dca 100644
+index 8a06fb4e309a..65498da34210 100644
 --- a/drivers/spi/spi.c
 +++ b/drivers/spi/spi.c
-@@ -1349,7 +1349,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
+@@ -1374,7 +1374,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
  		return -EINVAL;
  	}
  

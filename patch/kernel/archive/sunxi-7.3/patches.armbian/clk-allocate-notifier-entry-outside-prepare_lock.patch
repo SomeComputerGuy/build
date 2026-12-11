@@ -1,7 +1,7 @@
-From 7faba62e5bdf43106f959b96fcbc2157565df533 Mon Sep 17 00:00:00 2001
+From cc05dca4b1c6ac6f6d37f6414eaf787d906bde73 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 22:59:38 +0000
-Subject: [PATCH] clk: allocate notifier entry outside prepare_lock
+Date: Fri, 11 Dec 2026 09:26:23 +0000
+Subject: [PATCH 2/2] clk: allocate notifier entry outside prepare_lock
 
 clk_notifier_register() allocated the clk_notifier and initialized
 its SRCU head under prepare_lock; both allocations may enter fs
@@ -54,10 +54,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 152 insertions(+), 36 deletions(-)
 
 diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
-index d045e8d..04012f1 100644
+index 4d2cc86bfbeb..5d5c6207ff9c 100644
 --- a/drivers/clk/clk.c
 +++ b/drivers/clk/clk.c
-@@ -4903,8 +4903,8 @@ void __clk_put(struct clk *clk)
+@@ -4904,8 +4904,8 @@ void __clk_put(struct clk *clk)
   */
  int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
  {
@@ -68,7 +68,7 @@ index d045e8d..04012f1 100644
  
  	if (!clk || !nb)
  		return -EINVAL;
-@@ -4912,28 +4912,58 @@ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
+@@ -4913,28 +4913,58 @@ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
  	clk_prepare_lock();
  
  	/* search the list of notifiers for this clk */
@@ -141,7 +141,7 @@ index d045e8d..04012f1 100644
  	return ret;
  }
  EXPORT_SYMBOL_GPL(clk_notifier_register);
-@@ -4951,7 +4981,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
+@@ -4952,7 +4982,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
   */
  int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  {
@@ -150,7 +150,7 @@ index d045e8d..04012f1 100644
  	int ret = -ENOENT;
  
  	if (!clk || !nb)
-@@ -4963,13 +4993,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4964,13 +4994,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  		if (cn->clk == clk) {
  			ret = srcu_notifier_chain_unregister(&cn->notifier_head, nb);
  
@@ -171,7 +171,7 @@ index d045e8d..04012f1 100644
  			}
  			break;
  		}
-@@ -4977,6 +5008,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4978,6 +5009,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  
  	clk_prepare_unlock();
  
@@ -184,7 +184,7 @@ index d045e8d..04012f1 100644
  }
  EXPORT_SYMBOL_GPL(clk_notifier_unregister);
 diff --git a/drivers/clk/clk_test.c b/drivers/clk/clk_test.c
-index 21e62d6..a78041b 100644
+index 0505ed357b20..05940b96cf22 100644
 --- a/drivers/clk/clk_test.c
 +++ b/drivers/clk/clk_test.c
 @@ -2364,32 +2364,55 @@ struct clk_mux_notifier_ctx {
