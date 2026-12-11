@@ -1,47 +1,69 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Wed, 02 Dec 2026 20:41:57 +0000
-Subject: [PATCH] net: stmmac: reclaim TX buffers in the RX poll with a shared
- IRQ
+Subject: [PATCH] net: stmmac: reclaim completed TX descriptors in the RX poll
 
-With one IRQ for RX and TX, free completed TX descriptors at the start of
-the RX NAPI poll, as e1000_clean() calls e1000_clean_tx_irq() before
-clean_rx. The TX-done interrupt and the TX coalesce timer stay as the
-fallback for frames still in flight.
+TX completion waits for interrupt coalescing: the TX-done interrupt
+fires only every STMMAC_TX_FRAMES (25) frames, otherwise descriptors
+are reclaimed by the coalesce timer (5000 us). On workloads with RX
+traffic on the same queue an RX poll usually runs long before either,
+so reclaim completed TX descriptors there. Count the TX work in the
+poll return with max(), as stmmac_napi_poll_rxtx() does; that poll
+cannot be reused here because it calls stmmac_rx_zc() (AF_XDP path).
 
-Keep the separate RX and TX NAPIs: stmmac_napi_poll_rxtx() is the AF_XDP
-zero-copy poll and calls stmmac_rx_zc(), so the copy path cannot reuse it
-without a new branch and new scheduling rules at every xsk_pool site.
-Count the extra TX poll in the TX queue stats and arm the TX timer when
-descriptors remain, as stmmac_napi_poll_tx() does. The timer stays for
-TX-only traffic, which has no RX poll to piggyback on; dropping it is a
-separate cleanup.
+Additive only: the separate TX NAPI, TX interrupt and coalesce timer
+are unchanged, so TX completion never depends on the RX queue. That
+keeps the split from 4ccb45857c2c ("Fix NAPI poll in TX path when in
+multi-queue", RX on Q0 while TX is on Q!=0) intact; only same-index
+TX benefits, cross-queue TX gets nothing. Skip the reclaim while an
+XSK pool is active on the queue (poll_rxtx cleans TX there) and
+unless dirty_tx != cur_tx, so RX-only traffic takes no TX lock; TX
+stats stay under the TX lock in stmmac_tx_clean(). TX-only traffic
+keeps the timer path.
+
+Measured on Orange Pi Zero2 (dwmac-sun8i, one queue), iperf3 MTU
+1500 at the default coalescing, with the predecessor of this patch
+without the dirty_tx guard: board TCP TX 886.6 -> 895.7 Mbit/s
+(CPU 17.7% -> 18.1%), bidir unchanged within noise (1492 -> 1483
+Mbit/s), RX-only 910.1 -> 914.3 Mbit/s at CPU 38.1% -> 38.9%. No
+tuned base setting (tx-frames 1/4/8, tx-usecs 100/500/1000) matched
+the patched TCP TX. Exact-head A/B (job z2-rp770): see RESULTS.
 
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
-@@ -6595,6 +6595,22 @@
+@@ -6080,15 +6080,31 @@
+ 		container_of(napi, struct stmmac_channel, rx_napi);
+ 	struct stmmac_priv *priv = ch->priv_data;
+ 	struct stmmac_rxq_stats *rxq_stats;
++	struct stmmac_tx_queue *tx_q;
+ 	u32 chan = ch->index;
+-	int work_done;
++	int work_done, tx_done = 0;
++	bool pending_packets = false;
+ 
+ 	rxq_stats = &priv->xstats.rxq_stats[chan];
  	u64_stats_update_begin(&rxq_stats->napi_syncp);
  	u64_stats_inc(&rxq_stats->napi.poll);
  	u64_stats_update_end(&rxq_stats->napi_syncp);
-+
-+	if (!(priv->plat->flags & STMMAC_FLAG_MULTI_MSI_EN) &&
-+	    chan < priv->plat->tx_queues_to_use) {
-+		struct stmmac_txq_stats *txq_stats;
-+		bool pending_packets = false;
-+
-+		txq_stats = &priv->xstats.txq_stats[chan];
-+		u64_stats_update_begin(&txq_stats->napi_syncp);
-+		u64_stats_inc(&txq_stats->napi.poll);
-+		u64_stats_update_end(&txq_stats->napi_syncp);
-+
-+		stmmac_tx_clean(priv, budget, chan, &pending_packets);
-+
-+		if (pending_packets)
-+			stmmac_tx_timer_arm(priv, chan);
-+	}
  
++	if (chan < priv->plat->tx_queues_to_use) {
++		tx_q = &priv->dma_conf.tx_queue[chan];
++		if (!tx_q->xsk_pool &&
++		    READ_ONCE(tx_q->dirty_tx) != READ_ONCE(tx_q->cur_tx)) {
++			tx_done = stmmac_tx_clean(priv, budget, chan,
++						  &pending_packets);
++			tx_done = min(tx_done, budget);
++
++			if (pending_packets)
++				stmmac_tx_timer_arm(priv, chan);
++		}
++	}
++
  	work_done = stmmac_rx(priv, budget, chan);
++	work_done = max(work_done, tx_done);
  	if (work_done < budget && napi_complete_done(napi, work_done)) {
+ 		unsigned long flags;
+ 
