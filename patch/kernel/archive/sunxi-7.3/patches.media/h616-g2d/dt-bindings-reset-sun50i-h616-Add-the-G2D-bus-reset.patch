@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 09:27:16 +0000
+Subject: dt-bindings: reset: sun50i-h616: Add the G2D bus reset
+
+RST_BUS_G2D (64, G2D_BGR_REG 0x63c bit 16), after the last reset so
+existing indices stay unchanged.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/include/dt-bindings/reset/sun50i-h616-ccu.h
++++ b/include/dt-bindings/reset/sun50i-h616-ccu.h
+@@ -70,5 +70,6 @@
+ #define RST_BUS_TCON_LCD0	61
+ #define RST_BUS_TCON_LCD1	62
+ #define RST_BUS_LVDS		63
++#define RST_BUS_G2D		64
+ 
+ #endif /* _DT_BINDINGS_RESET_SUN50I_H616_H_ */
