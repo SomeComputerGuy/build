@@ -1,0 +1,65 @@
+From 1b574a9a35057896bc52a6a8bf2a1d762b0b42ca Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 08:21:36 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: Pulse the HDMI controller reset at probe
+
+Probe only deasserted the ctrl reset, so the DW-HDMI IP state
+left by the bootloader or a previous kernel was inherited. A
+wedged DW-HDMI I2C (DDC) master survives that: the soft reset
+in dw_hdmi_i2c_init does not unwedge it, and on 2026-12-10 the
+board lost the sink EDID (0 bytes, fallback modes only, then
+"disconnected") across three warm reboots on c183/c186; only
+the power cycles at 02:52 and 03:29 UTC brought EDID back
+(z2-j584, z2-j615, z2-j610 logs).
+
+Pulse the reset (assert, deassert) with the TMDS clock running,
+before dw_hdmi_probe(), so every probe starts from a known IP
+state and a warm reboot recovers a wedged DDC master.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index 500005c..9acb643 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/component.h>
++#include <linux/delay.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -394,6 +395,26 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
+ 		goto err_assert_ctrl_reset;
+ 	}
+ 
++	/*
++	 * Pulse the controller reset so probe does not inherit the
++	 * IP state left by the bootloader or a previous kernel: a
++	 * wedged DW-HDMI I2C master otherwise survives a warm
++	 * reboot (the I2C soft reset in dw_hdmi_i2c_init does not
++	 * unwedge it) and EDID reads keep failing until a power
++	 * cycle (z2-200).
++	 */
++	ret = reset_control_assert(hdmi->rst_ctrl);
++	if (ret) {
++		dev_err(dev, "Could not assert ctrl reset control\n");
++		goto err_disable_clk_tmds;
++	}
++	udelay(10);
++	ret = reset_control_deassert(hdmi->rst_ctrl);
++	if (ret) {
++		dev_err(dev, "Could not deassert ctrl reset control\n");
++		goto err_assert_ctrl_reset;
++	}
++
+ 	ret = sun8i_hdmi_phy_init(phy);
+ 	if (ret)
+ 		goto err_disable_clk_tmds;
+-- 
+2.55.0
+
