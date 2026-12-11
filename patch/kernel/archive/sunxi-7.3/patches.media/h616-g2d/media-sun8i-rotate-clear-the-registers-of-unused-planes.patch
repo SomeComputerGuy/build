@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 09:21:44 +0000
+Subject: media: sun8i-rotate: clear the registers of unused planes
+
+rotate_device_run() writes the pitch and address registers of
+all three planes, but only the planes of the format are filled
+in, so the others get stack values. Zero them instead. No
+visible failure is known.
+
+Fixes: d77182ada3d4 ("media: sun8i: Add Allwinner A83T Rotate driver")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -64,8 +64,9 @@ static void rotate_device_run(void *priv)
+ 	struct rotate_dev *dev = ctx->dev;
+ 	struct vb2_v4l2_buffer *src, *dst;
+ 	const struct rotate_format *fmt;
+-	dma_addr_t addr[3];
+-	u32 val, pitch[3];
++	dma_addr_t addr[3] = {};
++	u32 pitch[3] = {};
++	u32 val;
+ 
+ 	src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
+ 	dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
