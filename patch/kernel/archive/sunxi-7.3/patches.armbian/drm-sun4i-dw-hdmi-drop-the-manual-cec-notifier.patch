@@ -3,6 +3,10 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 23:23:17 +0000
 Subject: [PATCH] drm/sun4i: dw-hdmi: drop the manual CEC notifier
 
+Armbian-local only, never sent upstream: the manual notifier dropped
+here exists only in the Armbian de33-hdr bridge-connector switch;
+upstream sun8i_dw_hdmi has no CEC notifier to remove.
+
 The dw-hdmi bridge now updates EDID and the CEC phys addr from its
 detect() (Jonas Karlman v7 16/23) and declares
 DRM_BRIDGE_OP_HDMI_CEC_NOTIFIER (17/23), so the bridge connector

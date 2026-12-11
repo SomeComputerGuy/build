@@ -11,10 +11,6 @@ adapter stayed unconfigured until the address changed. Re-claim
 the log addrs on a same-address reset when unconfigured, and ask
 for a reconfigure while a claim is still running.
 
-Rebased on the HPD_PRESENT rework (707709cc20d1): the unregistered
-check now runs before the same-address return, and the HPD state
-event is posted first; on 7.3 the same check is kept inline.
-
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
