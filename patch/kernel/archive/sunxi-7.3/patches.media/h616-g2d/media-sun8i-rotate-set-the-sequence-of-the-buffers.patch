@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 06:30:10 +0000
+
+Subject: media: sun8i-rotate: set the sequence of the buffers
+
+
+The driver never sets the sequence of a buffer, so every
+buffer has sequence 0 and v4l2-compliance -s fails its MMAP
+streaming tests on the second frame. Count the buffers of
+each queue from the start of streaming.
+
+Fixes: d77182ada3d4 ("media: sun8i: Add Allwinner A83T Rotate driver")
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
+@@ -127,6 +127,9 @@ struct rotate_ctx {
+ 	u32 hflip;
+ 	u32 vflip;
+ 	u32 rotate;
++
++	u32 src_sequence;
++	u32 dst_sequence;
+ };
+ 
+ struct rotate_dev {
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -77,6 +77,8 @@ static void rotate_device_run(void *priv)
+ 	dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
+ 
+ 	v4l2_m2m_buf_copy_metadata(src, dst);
++	src->sequence = ctx->src_sequence++;
++	dst->sequence = ctx->dst_sequence++;
+ 
+ 	val = ROTATE_GLB_CTL_MODE(ROTATE_MODE_COPY_ROTATE);
+ 	if (ctx->hflip)
+@@ -512,8 +514,9 @@ static void rotate_queue_cleanup(struct vb2_queue *vq, u32 state)
+ 
+ static int rotate_start_streaming(struct vb2_queue *vq, unsigned int count)
+ {
++	struct rotate_ctx *ctx = vb2_get_drv_priv(vq);
++
+ 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
+-		struct rotate_ctx *ctx = vb2_get_drv_priv(vq);
+ 		struct device *dev = ctx->dev->dev;
+ 		int ret;
+ 
+@@ -523,6 +526,10 @@ static int rotate_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 
+ 			return ret;
+ 		}
++
++		ctx->src_sequence = 0;
++	} else {
++		ctx->dst_sequence = 0;
+ 	}
+ 
+ 	return 0;
