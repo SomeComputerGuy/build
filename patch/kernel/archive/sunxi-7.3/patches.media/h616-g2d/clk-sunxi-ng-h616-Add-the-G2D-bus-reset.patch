@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 6 Nov 2026 12:00:00 +0000
+Subject: clk: sunxi-ng: h616: Add the G2D bus reset
+
+The H616 CCU already models the G2D module, bus and MBUS clocks but not
+the reset in bit 16 of the G2D bus gating reset register (H616 user
+manual v1.0, 3.3.5.56, G2D_BGR_REG at 0x063c). Add the table entry
+in register order, between RST_BUS_DEINTERLACE (0x62c) and
+RST_BUS_GPU (0x67c). The define stays appended after the last
+reset, so existing indices are unchanged.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+--- a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
++++ b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
+@@ -1054,7 +1054,8 @@
+ 	[RST_MBUS]		= { 0x540, BIT(30) },
+ 
+ 	[RST_BUS_DE]		= { 0x60c, BIT(16) },
+ 	[RST_BUS_DEINTERLACE]	= { 0x62c, BIT(16) },
++	[RST_BUS_G2D]		= { 0x63c, BIT(16) },
+ 	[RST_BUS_GPU]		= { 0x67c, BIT(16) },
+ 	[RST_BUS_CE]		= { 0x68c, BIT(16) },
+ 	[RST_BUS_VE]		= { 0x69c, BIT(16) },
