@@ -1,18 +1,26 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From cbd6a06dfd4ff9d4044bf6a9309cb2521ad7fc7f Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 00:00:00 +0000
+Date: Thu, 10 Dec 2026 23:23:17 +0000
 Subject: [PATCH] drm/sun4i: dw-hdmi: drop the manual CEC notifier
 
-The bridge connector now registers the CEC notifier for the dw-hdmi
-bridge and propagates the phys addr on EDID reads, so the manual
-notifier in sun8i (registered ad-hoc since the bridge-connector
-switch, re-reading the EDID only from hpd_notify) is no longer
-needed. Drop it, its hpd_notify and the now-unused fields.
+The dw-hdmi bridge now updates EDID and the CEC phys addr from its
+detect() (Jonas Karlman v7 16/23) and declares
+DRM_BRIDGE_OP_HDMI_CEC_NOTIFIER (17/23), so the bridge connector
+registers the generic CEC notifier and propagates the phys addr.
+The manual notifier in sun8i (registered ad-hoc since the
+bridge-connector switch, re-reading the EDID only from hpd_notify)
+is no longer needed. Drop it, its hpd_notify and the now-unused
+fields.
 
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 50 ---------------------------
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h |  2 --
+ 2 files changed, 52 deletions(-)
+
 diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index dcdde6f44..500005c25 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
 @@ -16,8 +16,6 @@
@@ -24,7 +32,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  #include <uapi/linux/media-bus-format.h>
  
  #include "sun4i_crtc.h"
-@@ -50,41 +48,6 @@
+@@ -50,41 +48,6 @@ static int sun8i_hdmi_enc_attach(struct drm_bridge *bridge,
  				 &hdmi->bridge, flags);
  }
  
@@ -66,7 +74,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  static int sun8i_hdmi_enc_atomic_check(struct drm_bridge *bridge,
  				       struct drm_bridge_state *bridge_state,
  				       struct drm_crtc_state *crtc_state,
-@@ -197,8 +160,6 @@
+@@ -197,8 +160,6 @@ sun8i_hdmi_enc_get_input_bus_fmts(struct drm_bridge *bridge,
  
  static const struct drm_bridge_funcs sun8i_hdmi_enc_bridge_funcs = {
  	.attach = sun8i_hdmi_enc_attach,
@@ -75,7 +83,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  	.atomic_check = sun8i_hdmi_enc_atomic_check,
  	.atomic_get_input_bus_fmts = sun8i_hdmi_enc_get_input_bus_fmts,
  	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
-@@ -336,7 +297,6 @@
+@@ -336,7 +297,6 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
  {
  	struct platform_device *pdev = to_platform_device(dev);
  	struct dw_hdmi_plat_data *plat_data;
@@ -83,7 +91,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  	struct drm_connector *connector;
  	struct drm_device *drm = data;
  	struct device_node *phy_node, *remote;
-@@ -488,7 +448,6 @@
+@@ -488,7 +448,6 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
  		goto err_deinit_phy;
  	}
  
@@ -91,7 +99,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  	drm_connector_attach_encoder(connector, encoder);
  
  	/*
-@@ -522,15 +481,6 @@
+@@ -522,15 +481,6 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
  			drm_connector_attach_colorspace_property(connector);
  	}
  
@@ -108,9 +116,10 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
  
  err_deinit_phy:
 diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+index 932d16c9d..375a94269 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
 +++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
-@@ -183,9 +183,7 @@
+@@ -183,9 +183,7 @@ struct sun8i_dw_hdmi_quirks {
  };
  
  struct sun8i_dw_hdmi {
@@ -120,3 +129,6 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i
  	struct device			*dev;
  	struct drm_bridge		bridge;
  	struct dw_hdmi			*hdmi;
+-- 
+2.55.0
+
