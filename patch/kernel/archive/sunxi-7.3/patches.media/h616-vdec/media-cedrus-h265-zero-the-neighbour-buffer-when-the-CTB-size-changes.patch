@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 11 Dec 2026 08:30:00 +0000
+Subject: [PATCH] media: cedrus: h265: zero the neighbour buffer when the CTB size changes
+
+The neighbour buffer is per-context scratch the VE fills per CTB at a
+stride derived from the CTB size and picture width. A job at a
+different CTB size reads entries written at the old stride; on garbage
+slice data the VE consumes their ref/MV fields and reads unmapped
+memory (IOMMU fault, then the frame timeout). Zero the buffer for a
+new picture whose geometry changed. Allocate it coherently so the CPU
+can clear it.
+
+Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -278,6 +278,8 @@
+ 			dma_addr_t	neighbor_info_buf_addr;
+ 			void		*entry_points_buf;
+ 			dma_addr_t	entry_points_buf_addr;
++			unsigned int	last_ctb_size;
++			unsigned int	last_width_in_ctb;
+ 		} h265;
+ 		struct {
+ 			bool		pair_pending;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ 
+ #include <media/videobuf2-dma-contig.h>
+@@ -573,6 +574,21 @@
+ 	if (cedrus_h265_check_tiles(run, ctb_addr_x, ctb_addr_y))
+ 		return -EINVAL;
+ 
++	/*
++	 * The neighbour buffer holds per-CTB entries at a stride derived
++	 * from the CTB size and picture width. Entries written by a job
++	 * with a different geometry are meaningless at the new stride, and
++	 * the VE consumes them (ref/MV fields) for garbage slice data.
++	 * Zero the buffer for a new picture whose geometry changed.
++	 */
++	if (ctx->fh.m2m_ctx->new_frame &&
++	    (ctb_size_luma != ctx->codec.h265.last_ctb_size ||
++	     width_in_ctb_luma != ctx->codec.h265.last_width_in_ctb))
++		memset(ctx->codec.h265.neighbor_info_buf, 0,
++		       CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE);
++	ctx->codec.h265.last_ctb_size = ctb_size_luma;
++	ctx->codec.h265.last_width_in_ctb = width_in_ctb_luma;
++
+ 	/* MV column buffer size and allocation. */
+ 	mv_col_buf_need =
+ 		DIV_ROUND_UP(sps->pic_width_in_luma_samples, ctb_size_luma) *
+@@ -1005,11 +1021,10 @@
+ {
+ 	struct cedrus_dev *dev = ctx->dev;
+ 
+-	/* Buffer is never accessed by CPU, so we can skip kernel mapping. */
+ 	ctx->codec.h265.neighbor_info_buf =
+-		dma_alloc_attrs(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
+-				&ctx->codec.h265.neighbor_info_buf_addr,
+-				GFP_KERNEL, DMA_ATTR_NO_KERNEL_MAPPING);
++		dma_alloc_coherent(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
++				   &ctx->codec.h265.neighbor_info_buf_addr,
++				   GFP_KERNEL);
+ 	if (!ctx->codec.h265.neighbor_info_buf)
+ 		return -ENOMEM;
+ 
+@@ -1018,10 +1033,9 @@
+ 				   &ctx->codec.h265.entry_points_buf_addr,
+ 				   GFP_KERNEL);
+ 	if (!ctx->codec.h265.entry_points_buf) {
+-		dma_free_attrs(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
+-			       ctx->codec.h265.neighbor_info_buf,
+-			       ctx->codec.h265.neighbor_info_buf_addr,
+-			       DMA_ATTR_NO_KERNEL_MAPPING);
++		dma_free_coherent(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
++				  ctx->codec.h265.neighbor_info_buf,
++				  ctx->codec.h265.neighbor_info_buf_addr);
+ 		return -ENOMEM;
+ 	}
+ 
+@@ -1059,10 +1073,9 @@
+ 		cedrus_h265_buf_cleanup(ctx, vb2_to_cedrus_buffer(vb));
+ 	}
+ 
+-	dma_free_attrs(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
+-		       ctx->codec.h265.neighbor_info_buf,
+-		       ctx->codec.h265.neighbor_info_buf_addr,
+-		       DMA_ATTR_NO_KERNEL_MAPPING);
++	dma_free_coherent(dev->dev, CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE,
++			  ctx->codec.h265.neighbor_info_buf,
++			  ctx->codec.h265.neighbor_info_buf_addr);
+ 	dma_free_coherent(dev->dev, CEDRUS_H265_ENTRY_POINTS_BUF_SIZE,
+ 			  ctx->codec.h265.entry_points_buf,
+ 			  ctx->codec.h265.entry_points_buf_addr);
