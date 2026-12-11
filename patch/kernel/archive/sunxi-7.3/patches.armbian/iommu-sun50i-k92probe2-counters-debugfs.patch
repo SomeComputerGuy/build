@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: k92 <k92@local>
+Subject: [PATCH] iommu: sun50i: K92PROBE2 counters and debugfs (TRIAL ONLY, z2-92)
+
+Trial-only probe v2 for z2-92/K14 (supersedes e48362076): count every
+page-table/permission interrupt, print them all (prefetch branch and
+report branch), and expose counters + key registers + a page-table
+walk for a chosen IOVA in debugfs (30f0000.iommu/k92probe). j563-j621
+produced zero prints on the v1 probe; counters distinguish "no PT
+interrupt arrived" from "print condition missed it". Behavior
+otherwise unchanged. Never for upstream; drop after the capture.
+
+---
+diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -8,6 +8,8 @@
+ #include <linux/device.h>
+ #include <linux/dma-direction.h>
+ #include <linux/dma-mapping.h>
++#include <linux/debugfs.h>
++#include <linux/kstrtox.h>
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/interrupt.h>
+@@ -22,6 +24,7 @@
+ #include <linux/property.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
++#include <linux/seq_file.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+@@ -131,6 +134,11 @@ struct sun50i_iommu {
+ 
+ 	/* For each master, all the masters of the device it belongs to */
+ 	u32 sibling_masters[32];
++
++	/* K92PROBE (trial only, z2-92): PT-interrupt counters + debugfs walk */
++	u64 k92_cnt_l1, k92_cnt_l2, k92_cnt_perm, k92_cnt_prefetch, k92_cnt_report;
++	dma_addr_t k92_walk_iova;
++	struct dentry *k92_dbg;
+ };
+ 
+ struct sun50i_iommu_domain {
+@@ -961,9 +969,16 @@ static phys_addr_t sun50i_iommu_handle_pt_irq(struct sun50i_iommu *iommu,
+ 	 * at an unmapped IOVA. No master accessed the page and nothing is
+ 	 * stalled or cached, so there is nothing to report, reset or zap.
+ 	 */
++	if (blame_reg == IOMMU_L1PG_INT_REG)
++		iommu->k92_cnt_l1++;
++	else
++		iommu->k92_cnt_l2++;
++
+ 	if ((blame & IOMMU_PG_INT_PREFETCH) && !(blame & IOMMU_INT_MASTER_MASK)) {
+-		dev_dbg_ratelimited(iommu->dev, "%s page table prefetch of unmapped %pad\n",
+-				    level, &iova);
++		iommu->k92_cnt_prefetch++;
++		dev_info_ratelimited(iommu->dev,
++				     "K92PROBE prefetch walk: %s page table unmapped iova=%pad blame=%#x\n",
++				     level, &iova, blame);
+ 		return iova;
+ 	}
+ 
+@@ -975,6 +990,10 @@ static phys_addr_t sun50i_iommu_handle_pt_irq(struct sun50i_iommu *iommu,
+ 	 * operation triggered the fault. Assume it's a read
+ 	 * operation.
+ 	 */
++	iommu->k92_cnt_report++;
++	dev_info_ratelimited(iommu->dev,
++			     "K92PROBE-REPORT %s page table fault unmapped iova=%pad blame=%#x master=%d\n",
++			     level, &iova, blame, master);
+ 	sun50i_iommu_report_fault(iommu, master, iova, IOMMU_FAULT_READ, level,
+ 				  blame);
+ 
+@@ -1026,6 +1045,10 @@ static phys_addr_t sun50i_iommu_handle_perm_irq(struct sun50i_iommu *iommu)
+ 		break;
+ 	}
+ 
++	iommu->k92_cnt_perm++;
++	dev_info_ratelimited(iommu->dev,
++			     "K92PROBE-PERM permission fault iova=%pad blame=%#x master=%u\n",
++			     &iova, blame, master);
+ 	sun50i_iommu_report_fault(iommu, master, iova, dir, "permission", blame);
+ 
+ 	return iova;
+@@ -1082,6 +1105,87 @@ static irqreturn_t sun50i_iommu_irq(int irq, void *dev_id)
+ 	return IRQ_HANDLED;
+ }
+ 
++/* K92PROBE trial-only debugfs (z2-92): counters, key registers, PT walk. */
++static int k92probe_show(struct seq_file *m, void *data)
++{
++	struct sun50i_iommu *iommu = m->private;
++	struct sun50i_iommu_domain *dom;
++	phys_addr_t iova;
++	unsigned long flags;
++	u64 c_l1, c_l2, c_perm, c_pref, c_rep;
++	u32 prefetch, int_en, int_sta, l1pg, l2pg, ttb, bypass, enable;
++	u32 dte = 0, pte = 0;
++	int has_dom = 0, dte_valid = 0, pte_valid = 0;
++
++	spin_lock_irqsave(&iommu->iommu_lock, flags);
++	c_l1 = iommu->k92_cnt_l1;
++	c_l2 = iommu->k92_cnt_l2;
++	c_perm = iommu->k92_cnt_perm;
++	c_pref = iommu->k92_cnt_prefetch;
++	c_rep = iommu->k92_cnt_report;
++	iova = iommu->k92_walk_iova;
++	prefetch = iommu_read(iommu, IOMMU_TLB_PREFETCH_REG);
++	int_en = iommu_read(iommu, IOMMU_INT_ENABLE_REG);
++	int_sta = iommu_read(iommu, IOMMU_INT_STA_REG);
++	l1pg = iommu_read(iommu, IOMMU_L1PG_INT_REG);
++	l2pg = iommu_read(iommu, IOMMU_L2PG_INT_REG);
++	ttb = iommu_read(iommu, IOMMU_TTB_REG);
++	bypass = iommu_read(iommu, IOMMU_BYPASS_REG);
++	enable = iommu_read(iommu, IOMMU_ENABLE_REG);
++	if (iommu->domain && (iommu->domain->type & __IOMMU_DOMAIN_PAGING)) {
++		dom = to_sun50i_domain(iommu->domain);
++		has_dom = 1;
++		dte = dom->dt[sun50i_iova_get_dte_index(iova)];
++		dte_valid = sun50i_dte_is_pt_valid(dte);
++		if (dte_valid) {
++			u32 *pt = (u32 *)phys_to_virt(sun50i_dte_get_pt_address(dte));
++			pte = pt[sun50i_iova_get_pte_index(iova)];
++			pte_valid = sun50i_pte_is_page_valid(pte);
++		}
++	}
++	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
++
++	seq_printf(m, "counters pt_l1=%llu pt_l2=%llu perm=%llu prefetch=%llu report=%llu\n",
++		   c_l1, c_l2, c_perm, c_pref, c_rep);
++	seq_printf(m, "regs prefetch=%#x int_enable=%#x int_sta=%#x l1pg=%#x l2pg=%#x ttb=%#x bypass=%#x enable=%#x\n",
++		   prefetch, int_en, int_sta, l1pg, l2pg, ttb, bypass, enable);
++	seq_printf(m, "walk iova=%pad domain=%d dte_valid=%d dte=%#x pte_valid=%d pte=%#x\n",
++		   &iova, has_dom, dte_valid, dte, pte_valid, pte);
++	return 0;
++}
++
++static ssize_t k92probe_write(struct file *filp, const char __user *buf,
++			      size_t count, loff_t *ppos)
++{
++	struct seq_file *sf = filp->private_data;
++	struct sun50i_iommu *iommu = sf->private;
++	char tmp[32];
++	size_t n = min(count, sizeof(tmp) - 1);
++	unsigned long flags;
++
++	if (copy_from_user(tmp, buf, n))
++		return -EFAULT;
++	tmp[n] = '\0';
++	spin_lock_irqsave(&iommu->iommu_lock, flags);
++	iommu->k92_walk_iova = simple_strtoull(tmp, NULL, 0);
++	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
++	return count;
++}
++
++static int k92probe_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, k92probe_show, inode->i_private);
++}
++
++static const struct file_operations k92probe_fops = {
++	.owner = THIS_MODULE,
++	.open = k92probe_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++	.write = k92probe_write,
++};
++
+ static int sun50i_iommu_probe(struct platform_device *pdev)
+ {
+ 	struct sun50i_iommu *iommu;
+@@ -1143,6 +1247,12 @@ static int sun50i_iommu_probe(struct platform_device *pdev)
+ 	if (ret < 0)
+ 		goto err_unregister;
+ 
++	iommu->k92_walk_iova = 0xfff00000;
++	iommu->k92_dbg = debugfs_create_dir(dev_name(&pdev->dev), NULL);
++	if (!IS_ERR_OR_NULL(iommu->k92_dbg))
++		debugfs_create_file("k92probe", 0644, iommu->k92_dbg, iommu,
++				    &k92probe_fops);
++
+ 	return 0;
+ 
+ err_unregister:
