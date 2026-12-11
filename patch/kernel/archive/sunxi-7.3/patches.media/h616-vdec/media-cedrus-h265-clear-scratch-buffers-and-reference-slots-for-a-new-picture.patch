@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 14:00:00 +0000
+Subject: [PATCH] media: cedrus: h265: clear scratch buffers and reference slots for a new picture
+
+A failed picture leaves garbage in the neighbour buffer and in the MV
+column buffer of its capture buffer, and reference slots without a DPB
+entry keep whatever addresses earlier jobs left in SRAM. The next
+picture on the same buffers makes the engine read that state: inter
+candidates derived from it fetch through stale slot addresses and
+fault in the IOMMU instead of returning an error.
+
+Clear the neighbour and MV column buffers at the start of every new
+picture, and point every reference slot at the output buffer before
+programming the real DPB entries, so fetches through inactive slots
+land in mapped memory. Valid streams never reference the cleared
+entries or the inactive slots.
+
+Fixes: 86caab29da78 ("media: cedrus: Add HEVC/H.265 decoding support")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -278,8 +278,6 @@
+ 			dma_addr_t	neighbor_info_buf_addr;
+ 			void		*entry_points_buf;
+ 			dma_addr_t	entry_points_buf_addr;
+-			unsigned int	last_ctb_size;
+-			unsigned int	last_width_in_ctb;
+ 		} h265;
+ 		struct {
+ 			bool		pair_pending;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h265.c
+@@ -142,7 +142,8 @@
+ 					       V4L2_BUF_TYPE_VIDEO_CAPTURE);
+ 	unsigned int i;
+ 
+-	for (i = 0; i < num_active_dpb_entries; i++) {
++	for (i = 0; i < num_active_dpb_entries &&
++	     i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
+ 		struct vb2_buffer *buf = vb2_find_buffer(vq, dpb[i].timestamp);
+ 		u32 pic_order_cnt[2] = {
+ 			dpb[i].pic_order_cnt_val,
+@@ -526,6 +527,7 @@
+ 	u32 num_entry_point_offsets;
+ 	u32 output_pic_list_index;
+ 	u32 pic_order_cnt[2];
++	unsigned int i;
+ 	size_t slice_bytes;
+ 	size_t mv_col_buf_need;
+ 	u8 padding;
+@@ -575,19 +577,16 @@
+ 		return -EINVAL;
+ 
+ 	/*
+-	 * The neighbour buffer holds per-CTB entries at a stride derived
+-	 * from the CTB size and picture width. Entries written by a job
+-	 * with a different geometry are meaningless at the new stride, and
+-	 * the VE consumes them (ref/MV fields) for garbage slice data.
+-	 * Zero the buffer for a new picture whose geometry changed.
++	 * The neighbour buffer holds the per-CTB entries left by the
++	 * previous picture. The engine reads them (reference and motion
++	 * vector fields) while decoding the next one, so garbage entries
++	 * from a failed picture steer its reads to unmapped addresses.
++	 * Clear the buffer at the start of every new picture; entries
++	 * are rewritten as each CTB is decoded.
+ 	 */
+-	if (ctx->fh.m2m_ctx->new_frame &&
+-	    (ctb_size_luma != ctx->codec.h265.last_ctb_size ||
+-	     width_in_ctb_luma != ctx->codec.h265.last_width_in_ctb))
++	if (ctx->fh.m2m_ctx->new_frame)
+ 		memset(ctx->codec.h265.neighbor_info_buf, 0,
+ 		       CEDRUS_H265_NEIGHBOR_INFO_BUF_SIZE);
+-	ctx->codec.h265.last_ctb_size = ctb_size_luma;
+-	ctx->codec.h265.last_width_in_ctb = width_in_ctb_luma;
+ 
+ 	/* MV column buffer size and allocation. */
+ 	mv_col_buf_need =
+@@ -596,11 +595,10 @@
+ 		CEDRUS_H265_MV_COL_BUF_UNIT_CTB_SIZE + SZ_1K;
+ 	if ((size_t)cedrus_buf->codec.h265.mv_col_buf_size < mv_col_buf_need) {
+ 		if (cedrus_buf->codec.h265.mv_col_buf_size > 0) {
+-			dma_free_attrs(dev->dev,
+-				       cedrus_buf->codec.h265.mv_col_buf_size,
+-				       cedrus_buf->codec.h265.mv_col_buf,
+-				       cedrus_buf->codec.h265.mv_col_buf_dma,
+-				       DMA_ATTR_NO_KERNEL_MAPPING);
++			dma_free_coherent(dev->dev,
++					    cedrus_buf->codec.h265.mv_col_buf_size,
++					    cedrus_buf->codec.h265.mv_col_buf,
++					    cedrus_buf->codec.h265.mv_col_buf_dma);
+ 			cedrus_buf->codec.h265.mv_col_buf_size = 0;
+ 		}
+ 
+@@ -611,19 +609,28 @@
+ 		 */
+ 		cedrus_buf->codec.h265.mv_col_buf_size = mv_col_buf_need;
+ 
+-		/* Buffer is never accessed by CPU, so we can skip kernel mapping. */
+ 		cedrus_buf->codec.h265.mv_col_buf =
+-			dma_alloc_attrs(dev->dev,
+-					cedrus_buf->codec.h265.mv_col_buf_size,
+-					&cedrus_buf->codec.h265.mv_col_buf_dma,
+-					GFP_KERNEL | __GFP_RETRY_MAYFAIL,
+-					DMA_ATTR_NO_KERNEL_MAPPING);
++			dma_alloc_coherent(dev->dev,
++					   cedrus_buf->codec.h265.mv_col_buf_size,
++					   &cedrus_buf->codec.h265.mv_col_buf_dma,
++					   GFP_KERNEL | __GFP_RETRY_MAYFAIL);
+ 		if (!cedrus_buf->codec.h265.mv_col_buf) {
+ 			cedrus_buf->codec.h265.mv_col_buf_size = 0;
+ 			return -ENOMEM;
+ 		}
+ 	}
+ 
++	/*
++	 * The engine reads motion vectors from the collocated buffer
++	 * while decoding. A new picture reusing this capture buffer
++	 * would consume the previous picture's vectors, which garbage
++	 * slice data turns into reads outside any mapped buffer. Clear
++	 * the buffer; the engine rewrites it as it decodes.
++	 */
++	if (ctx->fh.m2m_ctx->new_frame)
++		memset(cedrus_buf->codec.h265.mv_col_buf, 0,
++		       cedrus_buf->codec.h265.mv_col_buf_size);
++
+ 	/* Activate H265 engine. */
+ 	cedrus_engine_enable(ctx);
+ 
+@@ -907,6 +914,22 @@
+ 	reg = VE_DEC_H265_NEIGHBOR_INFO_ADDR_BASE(ctx->codec.h265.neighbor_info_buf_addr);
+ 	cedrus_write(dev, VE_DEC_H265_NEIGHBOR_INFO_ADDR, reg);
+ 
++	/*
++	 * Point every reference slot at the output buffer first. Slots
++	 * without a DPB entry keep the addresses a previous job left in
++	 * SRAM, and the engine fetches through them when garbage slice
++	 * data produces inter candidates: stale addresses fault in the
++	 * IOMMU. The DPB write below overwrites the slots that hold real
++	 * references.
++	 */
++	for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
++		u32 default_poc[2] = { slice_params->slice_pic_order_cnt,
++				       slice_params->slice_pic_order_cnt };
++
++		cedrus_h265_frame_info_write_single(ctx, i, false, default_poc,
++						    &run->dst->vb2_buf);
++	}
++
+ 	/* Write decoded picture buffer in pic list. */
+ 	cedrus_h265_frame_info_write_dpb(ctx, decode_params->dpb,
+ 					 decode_params->num_active_dpb_entries);
+@@ -1046,11 +1069,10 @@
+ 				    struct cedrus_buffer *buf)
+ {
+ 	if (buf->codec.h265.mv_col_buf_size > 0) {
+-		dma_free_attrs(ctx->dev->dev,
+-			       buf->codec.h265.mv_col_buf_size,
+-			       buf->codec.h265.mv_col_buf,
+-			       buf->codec.h265.mv_col_buf_dma,
+-			       DMA_ATTR_NO_KERNEL_MAPPING);
++		dma_free_coherent(ctx->dev->dev,
++				    buf->codec.h265.mv_col_buf_size,
++				    buf->codec.h265.mv_col_buf,
++				    buf->codec.h265.mv_col_buf_dma);
+ 
+ 		buf->codec.h265.mv_col_buf_size = 0;
+ 	}
