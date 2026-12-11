@@ -7,7 +7,6 @@ A failed pm_runtime_resume_and_get() leaves the OUTPUT buffers
 in the m2m ready queue. Return them queued, as sun8i-di does.
 
 Fixes: d77182ada3d4 ("media: sun8i: Add Allwinner A83T Rotate driver")
-
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
