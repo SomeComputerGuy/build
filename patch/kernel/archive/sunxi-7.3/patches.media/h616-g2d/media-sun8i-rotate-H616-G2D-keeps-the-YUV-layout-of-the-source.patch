@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 10 Dec 2026 09:53:41 +0000
+Subject: media: sun8i-rotate: H616 G2D keeps the YUV layout of the source
+
+The DE2 rotation core writes every YUV source as planar YUV 4:2:0,
+and the driver sets the capture format to YUV420 for it. The core
+in the H616 G2D has no output format register and writes the plane
+layout it reads: the Allwinner G2D driver gives the destination
+the format of the source (g2d_bsp_v2.c, ROT branch: dst = src,
+except 422 semi-planar/planar -> 420).
+
+The core reduces 4:2:2 to 4:2:0 only for a quarter turn. At 0
+degrees an NV16 frame wrote past the 4:2:0 capture buffer (IOMMU
+fault, job timeout) on an Orange Pi Zero 2; at 90 degrees the
+4:2:0 output is exact.
+
+Do the same for the G2D variant, gated by keep_yuv_layout: the
+capture format is the source format, and NV16, NV61 and YUV422P
+become NV12, NV21 and YUV420 only at 90 and 270 degrees.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
+@@ -20,6 +20,9 @@ struct rotate_format {
+ };
+ 
+ const struct rotate_format *rotate_find_format(u32 pixelformat);
+-int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst);
++u32 rotate_cap_fourcc(const struct rotate_format *fmt, bool keep_layout,
++		      u32 rotate);
++int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout,
++		    bool no_packed_yuv);
+ 
+ #endif
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
+@@ -249,7 +249,37 @@ const struct rotate_format *rotate_find_format(u32 pixelformat)
+ 	return NULL;
+ }
+ 
+-int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst)
++/*
++ * The DE2 core writes every YUV source as planar YUV 4:2:0. The G2D core
++ * keeps the plane layout of the source and reduces 4:2:2 to 4:2:0 only
++ * when it turns the picture by 90 or 270 degrees.
++ */
++u32 rotate_cap_fourcc(const struct rotate_format *fmt, bool keep_layout,
++		      u32 rotate)
++{
++	if (!(fmt->flags & ROTATE_FLAG_YUV))
++		return fmt->fourcc;
++
++	if (!keep_layout)
++		return V4L2_PIX_FMT_YUV420;
++
++	if (rotate != 90 && rotate != 270)
++		return fmt->fourcc;
++
++	switch (fmt->fourcc) {
++	case V4L2_PIX_FMT_NV16:
++		return V4L2_PIX_FMT_NV12;
++	case V4L2_PIX_FMT_NV61:
++		return V4L2_PIX_FMT_NV21;
++	case V4L2_PIX_FMT_YUV422P:
++		return V4L2_PIX_FMT_YUV420;
++	default:
++		return fmt->fourcc;
++	}
++}
++
++int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout,
++		    bool no_packed_yuv)
+ {
+ 	int i, index;
+ 
+@@ -257,7 +286,8 @@ int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst)
+ 
+ 	for (i = 0; i < ARRAY_SIZE(rotate_formats); i++) {
+ 		/* not all formats can be used for capture buffers */
+-		if (dst && !(rotate_formats[i].flags & ROTATE_FLAG_OUTPUT))
++		if (dst && !keep_layout &&
++		    !(rotate_formats[i].flags & ROTATE_FLAG_OUTPUT))
+ 			continue;
+ 
+ 		if (index == f->index) {
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -226,13 +226,16 @@ static int rotate_querycap(struct file *file, void *priv,
+ static int rotate_enum_fmt_vid_cap(struct file *file, void *priv,
+ 				   struct v4l2_fmtdesc *f)
+ {
+-	return rotate_enum_fmt(f, true);
++	struct rotate_dev *dev = video_drvdata(file);
++
++	return rotate_enum_fmt(f, true, dev->variant->keep_yuv_layout,
++			       dev->variant->no_packed_yuv);
+ }
+ 
+ static int rotate_enum_fmt_vid_out(struct file *file, void *priv,
+ 				   struct v4l2_fmtdesc *f)
+ {
+-	return rotate_enum_fmt(f, false);
++	return rotate_enum_fmt(f, false, false, false);
+ }
+ 
+ static int rotate_enum_framesizes(struct file *file, void *priv,
+@@ -269,10 +271,9 @@ static int rotate_set_cap_format(struct rotate_ctx *ctx,
+ 	if (!fmt)
+ 		return -EINVAL;
+ 
+-	if (fmt->flags & ROTATE_FLAG_YUV)
+-		f->pixelformat = V4L2_PIX_FMT_YUV420;
+-	else
+-		f->pixelformat = ctx->src_fmt.pixelformat;
++	f->pixelformat = rotate_cap_fourcc(fmt,
++					   ctx->dev->variant->keep_yuv_layout,
++					   rotate);
+ 
+ 	f->field = V4L2_FIELD_NONE;
+ 
+@@ -587,7 +587,8 @@ static int rotate_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		rotate_set_cap_format(ctx, &fmt, ctrl->val);
+ 
+ 		/* Check if capture format needs to be changed */
+-		if (fmt.width != ctx->dst_fmt.width ||
++		if (fmt.pixelformat != ctx->dst_fmt.pixelformat ||
++		    fmt.width != ctx->dst_fmt.width ||
+ 		    fmt.height != ctx->dst_fmt.height ||
+ 		    fmt.bytesperline != ctx->dst_fmt.bytesperline ||
+ 		    fmt.sizeimage != ctx->dst_fmt.sizeimage) {
+@@ -654,6 +655,8 @@ static int rotate_open(struct file *file)
+ 		return -ENOMEM;
+ 	}
+ 
++	ctx->dev = dev;
++
+ 	/* default output format */
+ 	ctx->src_fmt.pixelformat = V4L2_PIX_FMT_ARGB32;
+ 	ctx->src_fmt.field = V4L2_FIELD_NONE;
+@@ -665,7 +668,6 @@ static int rotate_open(struct file *file)
+ 	rotate_set_cap_format(ctx, &ctx->dst_fmt, ctx->rotate);
+ 
+ 	v4l2_fh_init(&ctx->fh, video_devdata(file));
+-	ctx->dev = dev;
+ 
+ 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dev->m2m_dev, ctx,
+ 					    &rotate_queue_init);
