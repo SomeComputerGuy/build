@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 5 Nov 2026 12:00:00 +0000
+Subject: iommu: sun50i: Handle the seventh (G2D) master of the H616 IOMMU
+
+The H616 IOMMU has seven master ports (H616 user manual v1.0, 3.12.2,
+table 3-8: 0 DE, 1 DI, 2 VE_R, 3 VE, 4-5 reserved, 6 G2D), and every
+per-master field (TLB flush, prefetch, interrupt enable/status,
+reset, permission registers) resets to 0x7f. The driver shares the
+H6 settings, which hard-code masters 0-5: the micro TLB of master 6
+is never flushed, its permission faults are not enabled or
+handled, and the ACI "none/read/write" permission entries for
+master 6 are left at their reset values. With the bypass
+register cleared, master 6 is translated through the page table anyway.
+
+Add a mask of the implemented masters to the variant and give the H616
+its own variant with master 6. The H6 and A523 keep masters 0-5.
+Master 6 is the G2D, whose driver this series adds, so this changes no current
+behaviour; it is needed before a G2D node gets `iommus = <&iommu 6>`.
+TLB prefetch stays off for master 6: the manual (3.12.6.10) suggests
+disabling it when G2D accesses DDR.
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -55,7 +55,6 @@
+ #define IOMMU_TLB_FLUSH_REG		0x080
+ #define IOMMU_TLB_FLUSH_PTW_CACHE		BIT(17)
+ #define IOMMU_TLB_FLUSH_MACRO_TLB		BIT(16)
+-#define IOMMU_TLB_FLUSH_MICRO_TLB(i)		(BIT(i) & GENMASK(5, 0))
+ 
+ #define IOMMU_TLB_IVLD_ADDR_REG		0x090
+ #define IOMMU_TLB_IVLD_ADDR_MASK_REG	0x094
+@@ -83,16 +82,8 @@
+ 
+ #define IOMMU_INT_INVALID_L2PG			BIT(17)
+ #define IOMMU_INT_INVALID_L1PG			BIT(16)
+-#define IOMMU_INT_MASTER_PERMISSION(m)		BIT(m)
+-#define IOMMU_INT_MASTER_MASK			(IOMMU_INT_MASTER_PERMISSION(0) | \
+-						 IOMMU_INT_MASTER_PERMISSION(1) | \
+-						 IOMMU_INT_MASTER_PERMISSION(2) | \
+-						 IOMMU_INT_MASTER_PERMISSION(3) | \
+-						 IOMMU_INT_MASTER_PERMISSION(4) | \
+-						 IOMMU_INT_MASTER_PERMISSION(5))
+-#define IOMMU_INT_MASK				(IOMMU_INT_INVALID_L1PG | \
+-						 IOMMU_INT_INVALID_L2PG | \
+-						 IOMMU_INT_MASTER_MASK)
++#define IOMMU_INT_PT_MASK			(IOMMU_INT_INVALID_L1PG | \
++						 IOMMU_INT_INVALID_L2PG)
+ 
+ #define PT_ENTRY_SIZE			sizeof(u32)
+ 
+@@ -106,6 +97,7 @@
+ 
+ struct sun50i_iommu_variant {
+ 	u32 tlb_prefetch;
++	unsigned long masters;	/* mask of the implemented masters */
+ };
+ 
+ struct sun50i_iommu {
+@@ -395,12 +387,7 @@
+ 		    IOMMU_TLB_FLUSH_REG,
+ 		    IOMMU_TLB_FLUSH_PTW_CACHE |
+ 		    IOMMU_TLB_FLUSH_MACRO_TLB |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(5) |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(4) |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(3) |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(2) |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(1) |
+-		    IOMMU_TLB_FLUSH_MICRO_TLB(0));
++		    iommu->variant->masters);
+ 
+ 	ret = readl_poll_timeout_atomic(iommu->base + IOMMU_TLB_FLUSH_REG,
+ 					reg, !reg,
+@@ -457,6 +444,8 @@
+ {
+ 	struct sun50i_iommu_domain *sun50i_domain;
+ 	unsigned long flags;
++	unsigned int m;
++	u32 ac_none = 0, ac_rd = 0, ac_wr = 0;
+ 	int ret;
+ 
+ 	if (!iommu->domain)
+@@ -478,37 +467,18 @@
+ 	iommu_write(iommu, IOMMU_TLB_PREFETCH_REG,
+ 		    iommu->variant->tlb_prefetch);
+ 	iommu_write(iommu, IOMMU_BYPASS_REG, 0);
+-	iommu_write(iommu, IOMMU_INT_ENABLE_REG, IOMMU_INT_MASK);
+-	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_NONE),
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 0) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 0) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 1) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 1) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 2) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 2) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 3) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 3) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 4) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 4) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 5) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, 5));
+-
+-	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_RD),
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 0) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 1) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 2) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 3) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 4) |
+-		    IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, 5));
+-
+-	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_WR),
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 0) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 1) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 2) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 3) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 4) |
+-		    IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, 5));
++	iommu_write(iommu, IOMMU_INT_ENABLE_REG,
++		    IOMMU_INT_PT_MASK | iommu->variant->masters);
++	for_each_set_bit(m, &iommu->variant->masters, 32) {
++		ac_none |= IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_NONE, m) |
++			   IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_NONE, m);
++		ac_rd |= IOMMU_DM_AUT_CTRL_WR_UNAVAIL(SUN50I_IOMMU_ACI_RD, m);
++		ac_wr |= IOMMU_DM_AUT_CTRL_RD_UNAVAIL(SUN50I_IOMMU_ACI_WR, m);
++	}
+ 
++	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_NONE), ac_none);
++	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_RD), ac_rd);
++	iommu_write(iommu, IOMMU_DM_AUT_CTRL_REG(SUN50I_IOMMU_ACI_WR), ac_wr);
+ 	ret = sun50i_iommu_flush_all_tlb(iommu);
+ 	if (ret) {
+ 		spin_unlock_irqrestore(&iommu->iommu_lock, flags);
+@@ -921,7 +891,7 @@
+ 
+ 	iova = iommu_read(iommu, addr_reg);
+ 	blame = iommu_read(iommu, blame_reg);
+-	master = ilog2(blame & IOMMU_INT_MASTER_MASK);
++	master = ilog2(blame & iommu->variant->masters);
+ 
+ 	/*
+ 	 * If the address is not in the page table, we can't get what
+@@ -944,7 +914,7 @@
+ 	assert_spin_locked(&iommu->iommu_lock);
+ 
+ 	blame = iommu_read(iommu, IOMMU_INT_STA_REG);
+-	master = ilog2(blame & IOMMU_INT_MASTER_MASK);
++	master = ilog2(blame & iommu->variant->masters);
+ 	iova = iommu_read(iommu, IOMMU_INT_ERR_ADDR_REG(master));
+ 	aci = sun50i_get_pte_aci(iommu_read(iommu,
+ 					    IOMMU_INT_ERR_DATA_REG(master)));
+@@ -996,7 +966,7 @@
+ 	spin_lock(&iommu->iommu_lock);
+ 
+ 	status = iommu_read(iommu, IOMMU_INT_STA_REG);
+-	if (!(status & IOMMU_INT_MASK)) {
++	if (!(status & (IOMMU_INT_PT_MASK | iommu->variant->masters))) {
+ 		spin_unlock(&iommu->iommu_lock);
+ 		return IRQ_NONE;
+ 	}
+@@ -1017,7 +987,7 @@
+ 
+ 	iommu_write(iommu, IOMMU_INT_CLR_REG, status);
+ 
+-	resets = (status | l1_status | l2_status) & IOMMU_INT_MASTER_MASK;
++	resets = (status | l1_status | l2_status) & iommu->variant->masters;
+ 	iommu_write(iommu, IOMMU_RESET_REG, ~resets);
+ 	iommu_write(iommu, IOMMU_RESET_REG, IOMMU_RESET_RELEASE_ALL);
+ 
+@@ -1108,6 +1078,21 @@
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(3) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(4) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(5),
++	.masters = GENMASK(5, 0),
++};
++
++/* The H616 IOMMU has a seventh master, G2D (UM 3.12.2, table 3-8).
++ * No TLB prefetch for it: when G2D accesses DDR, prefetch is
++ * suggested to be disabled (UM 3.12.6.10).
++ */
++static const struct sun50i_iommu_variant sun50i_h616_variant = {
++	.tlb_prefetch = IOMMU_TLB_PREFETCH_MASTER_ENABLE(0) |
++			IOMMU_TLB_PREFETCH_MASTER_ENABLE(1) |
++			IOMMU_TLB_PREFETCH_MASTER_ENABLE(2) |
++			IOMMU_TLB_PREFETCH_MASTER_ENABLE(3) |
++			IOMMU_TLB_PREFETCH_MASTER_ENABLE(4) |
++			IOMMU_TLB_PREFETCH_MASTER_ENABLE(5),
++	.masters = GENMASK(6, 0),
+ };
+ 
+ /*
+@@ -1126,11 +1111,12 @@
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(4) |
+ 			IOMMU_TLB_PREFETCH_MASTER_ENABLE(5) |
+ 			IOMMU_TLB_PREFETCH_ONLY_VALID,
++	.masters = GENMASK(5, 0),
+ };
+ 
+ static const struct of_device_id sun50i_iommu_dt[] = {
+ 	{ .compatible = "allwinner,sun50i-h6-iommu", .data = &sun50i_h6_variant },
+-	{ .compatible = "allwinner,sun50i-h616-iommu", .data = &sun50i_h6_variant },
++	{ .compatible = "allwinner,sun50i-h616-iommu", .data = &sun50i_h616_variant },
+ 	{ .compatible = "allwinner,sun55i-a523-iommu", .data = &sun55i_a523_variant },
+ 	{ /* sentinel */ },
+ };
