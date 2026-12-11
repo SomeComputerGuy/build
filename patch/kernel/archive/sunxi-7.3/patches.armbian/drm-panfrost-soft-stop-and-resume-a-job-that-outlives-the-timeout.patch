@@ -46,17 +46,15 @@ fence error, running-job started check or MMU resume on the
 stop-only path. Those hunks are W=1 only in this version; a board
 rerun is packaged (w2pf PF legs).
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 189 +++++++++++++++++++++---
- drivers/gpu/drm/panfrost/panfrost_job.h |   1 +
- drivers/gpu/drm/panfrost/panfrost_mmu.c |   8 +
- drivers/gpu/drm/panfrost/panfrost_mmu.h |   1 +
- 4 files changed, 176 insertions(+), 23 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 190 ++++++++++++++++++++++++++++----
+ drivers/gpu/drm/panfrost/panfrost_mmu.c |   1 +
+ 2 files changed, 167 insertions(+), 24 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 65681a1ce..3c411fcd1 100644
+index 6171f2b..e682d78 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -27,6 +27,21 @@
+@@ -25,6 +25,21 @@
  #define MAX_JM_CTX_PER_FILE 64
  #define JOB_TIMEOUT_MS 500
  
@@ -78,7 +76,7 @@ index 65681a1ce..3c411fcd1 100644
  #define job_write(dev, reg, data) writel(data, dev->iomem + (reg))
  #define job_read(dev, reg) readl(dev->iomem + (reg))
  
-@@ -663,13 +678,39 @@ static bool panfrost_slots_idle(struct panfrost_device *pfdev)
+@@ -665,13 +680,39 @@ static bool panfrost_slots_idle(struct panfrost_device *pfdev)
  	return true;
  }
  
@@ -120,7 +118,7 @@ index 65681a1ce..3c411fcd1 100644
  	int ret;
  
  	if (!atomic_read(&pfdev->reset.pending))
-@@ -693,7 +734,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -695,7 +736,7 @@ panfrost_reset(struct panfrost_device *pfdev,
  
  	cookie = dma_fence_begin_signalling();
  
@@ -129,7 +127,7 @@ index 65681a1ce..3c411fcd1 100644
  		drm_sched_increase_karma(bad);
  
  	/* Mask job interrupts and synchronize to make sure we won't be
-@@ -718,20 +759,63 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -726,20 +767,63 @@ panfrost_reset(struct panfrost_device *pfdev,
  	}
  	spin_unlock(&pfdev->js->job_lock);
  
@@ -198,7 +196,7 @@ index 65681a1ce..3c411fcd1 100644
  	 * Let's also make sure the cycle counting register's refcnt is
  	 * kept balanced to prevent it from running forever
  	 */
-@@ -741,9 +825,20 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -752,20 +836,37 @@ panfrost_reset(struct panfrost_device *pfdev,
  			pfdev->jobs[i][pfdev->jobs[i][0] ? 1 : 0] = evicted[i];
  
  		for (j = 0; j < ARRAY_SIZE(pfdev->jobs[0]) && pfdev->jobs[i][j]; j++) {
@@ -220,12 +218,13 @@ index 65681a1ce..3c411fcd1 100644
  		}
  	}
  	memset(pfdev->jobs, 0, sizeof(pfdev->jobs));
-@@ -751,10 +846,17 @@ panfrost_reset(struct panfrost_device *pfdev,
+ 	spin_unlock(&pfdev->js->job_lock);
  
  	/* Proceed with reset now. */
- 	panfrost_mmu_suspend_irq(pfdev);
+-	panfrost_mmu_suspend_irq(pfdev);
 -	panfrost_device_reset(pfdev, false);
 +	if (reset_gpu) {
++		panfrost_mmu_suspend_irq(pfdev);
 +		panfrost_device_reset(pfdev, false);
  
 -	/* GPU has been reset, we can clear the reset pending bit. */
@@ -236,12 +235,11 @@ index 65681a1ce..3c411fcd1 100644
 +		/* A reset requested since stays pending for its requester. */
 +		atomic_cmpxchg(&pfdev->reset.pending,
 +			       PANFROST_RESET_STOP_ONLY, 0);
-+		panfrost_mmu_resume_irq(pfdev);
 +	}
  
  	/* Now resubmit jobs that were previously queued but didn't have a
  	 * chance to finish.
-@@ -784,6 +886,9 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
+@@ -795,6 +896,9 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
  	struct panfrost_job *job = to_panfrost_job(sched_job);
  	struct panfrost_device *pfdev = job->pfdev;
  	int js = panfrost_job_get_slot(job);
@@ -251,7 +249,7 @@ index 65681a1ce..3c411fcd1 100644
  
  	/*
  	 * If the GPU managed to complete this jobs fence, the timeout has
-@@ -808,18 +913,56 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
+@@ -819,18 +923,56 @@ panfrost_job_handle_timeout(struct drm_sched_job *sched_job)
  		return DRM_GPU_SCHED_STAT_NO_HANG;
  	}
  
@@ -276,12 +274,15 @@ index 65681a1ce..3c411fcd1 100644
 +			soft_stop_expired = true;
 +		}
 +	}
-+
+ 
+-	panfrost_core_dump(job);
 +	/* The job may have completed since the fence check above. */
 +	if (!job_active) {
 +		if (job_read(pfdev, JOB_INT_RAWSTAT) & JOB_INT_MASK_DONE(js))
 +			return DRM_GPU_SCHED_STAT_NO_HANG;
-+
+ 
+-	atomic_set(&pfdev->reset.pending, 1);
+-	panfrost_reset(pfdev, sched_job);
 +		synchronize_irq(pfdev->js->irq);
 +		if (dma_fence_is_signaled(job->done_fence))
 +			return DRM_GPU_SCHED_STAT_NO_HANG;
@@ -302,13 +303,10 @@ index 65681a1ce..3c411fcd1 100644
 +
 +		panfrost_core_dump(job);
 +	}
- 
--	panfrost_core_dump(job);
++
 +	if (soft_stop_expired)
 +		dma_fence_set_error(&job->base.s_fence->finished, -ECANCELED);
- 
--	atomic_set(&pfdev->reset.pending, 1);
--	panfrost_reset(pfdev, sched_job);
++
 +	if (job_active)
 +		atomic_cmpxchg(&pfdev->reset.pending, 0,
 +			       PANFROST_RESET_STOP_ONLY);
@@ -318,7 +316,7 @@ index 65681a1ce..3c411fcd1 100644
  
  	return DRM_GPU_SCHED_STAT_RESET;
  }
-@@ -846,7 +989,7 @@ static void panfrost_reset_work(struct work_struct *work)
+@@ -864,7 +1006,7 @@ static void panfrost_reset_work(struct work_struct *work)
  	if (pm_runtime_resume_and_get(pfdev->base.dev))
  		return;
  
@@ -327,46 +325,12 @@ index 65681a1ce..3c411fcd1 100644
  	pm_runtime_put_autosuspend(pfdev->base.dev);
  }
  
-diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
-index 0ed45e28b..66eeecf39 100644
---- a/drivers/gpu/drm/panfrost/panfrost_job.h
-+++ b/drivers/gpu/drm/panfrost/panfrost_job.h
-@@ -41,6 +41,7 @@ struct panfrost_job {
- 	bool started;
- 	ktime_t start_time;
- 	u64 start_cycles;
-+	ktime_t soft_stop_since;
- };
- 
- struct panfrost_js_ctx {
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 1a7e29abc..b3fe46d4a 100644
+index 5120797..47eeefd 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -1033,3 +1033,11 @@ void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
+@@ -1071,3 +1071,4 @@ void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
  
  	synchronize_irq(pfdev->mmu_irq);
  }
 +
-+void panfrost_mmu_resume_irq(struct panfrost_device *pfdev)
-+{
-+	spin_lock(&pfdev->as_lock);
-+	clear_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended);
-+	mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
-+	spin_unlock(&pfdev->as_lock);
-+}
-diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.h b/drivers/gpu/drm/panfrost/panfrost_mmu.h
-index 27c3c65ed..512562c9e 100644
---- a/drivers/gpu/drm/panfrost/panfrost_mmu.h
-+++ b/drivers/gpu/drm/panfrost/panfrost_mmu.h
-@@ -16,6 +16,7 @@ int panfrost_mmu_init(struct panfrost_device *pfdev);
- void panfrost_mmu_fini(struct panfrost_device *pfdev);
- void panfrost_mmu_reset(struct panfrost_device *pfdev);
- void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev);
-+void panfrost_mmu_resume_irq(struct panfrost_device *pfdev);
- 
- int panfrost_mmu_as_get(struct panfrost_device *pfdev, struct panfrost_mmu *mmu);
- void panfrost_mmu_as_put(struct panfrost_device *pfdev, struct panfrost_mmu *mmu);
--- 
-2.55.0
-
