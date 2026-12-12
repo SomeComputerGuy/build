@@ -26,13 +26,13 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  5 files changed, 65 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
-index 09b789640646..3662eb29994d 100644
+index fdc5be3..1fac514 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
-@@ -103,6 +103,26 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
- 			ctx->bit_depth = bit_depth;
- 			cedrus_reset_cap_format(ctx);
- 		}
+@@ -271,6 +271,26 @@ static int cedrus_try_ctrl(struct v4l2_ctrl *ctrl)
+ 		if (pic->width > CEDRUS_MPEG4_MAX_WIDTH ||
+ 		    cedrus_check_pic_size(ctx, pic->width, pic->height))
+ 			return -EINVAL;
 +	} else if (ctrl->id == V4L2_CID_STATELESS_MPEG2_SEQUENCE) {
 +		const struct v4l2_ctrl_mpeg2_sequence *seq =
 +			ctrl->p_new.p_mpeg2_sequence;
@@ -56,7 +56,7 @@ index 09b789640646..3662eb29994d 100644
  	}
  
  	return 0;
-@@ -284,12 +311,14 @@
+@@ -284,12 +304,14 @@ static const struct cedrus_control cedrus_controls[] = {
  	{
  		.cfg = {
  			.id	= V4L2_CID_STATELESS_MPEG2_SEQUENCE,
@@ -71,12 +71,11 @@ index 09b789640646..3662eb29994d 100644
  		},
  		.capabilities	= CEDRUS_CAPABILITY_MPEG2_DEC,
  	},
-
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-index 9f8b0555b7dc..6657d6060c39 100644
+index 5346c6f..55d53f9 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
-@@ -41,6 +41,7 @@ void cedrus_device_run(void *priv)
+@@ -43,6 +43,7 @@ void cedrus_device_run(void *priv)
  
  	switch (ctx->src_fmt.pixelformat) {
  	case V4L2_PIX_FMT_MPEG2_SLICE:
@@ -85,9 +84,10 @@ index 9f8b0555b7dc..6657d6060c39 100644
  			V4L2_CID_STATELESS_MPEG2_SEQUENCE);
  		run.mpeg2.picture = cedrus_find_control_data(ctx,
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index 683440f..5f97da2 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -51,6 +51,7 @@
+@@ -51,6 +51,7 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
  	case V4L2_PIX_FMT_MPEG4_SLICE:
  	case V4L2_PIX_FMT_H263_SLICE:
  	case V4L2_PIX_FMT_SPK_SLICE:
@@ -95,9 +95,8 @@ diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/me
  		reg |= VE_MODE_DEC_MPEG;
  		break;
  
-
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
-index 9bd7f3ded83a..17a305730fbf 100644
+index 8bb4fcc..1d9dd25 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 @@ -48,6 +48,30 @@ static void cedrus_mpeg2_irq_disable(struct cedrus_ctx *ctx)
@@ -130,8 +129,8 @@ index 9bd7f3ded83a..17a305730fbf 100644
 +
  static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  {
- 	const struct v4l2_ctrl_mpeg2_sequence *seq;
-@@ -65,6 +89,9 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ 	struct vb2_buffer *fwd, *bwd;
+@@ -66,6 +90,9 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	seq = run->mpeg2.sequence;
  	pic = run->mpeg2.picture;
  
@@ -141,7 +140,7 @@ index 9bd7f3ded83a..17a305730fbf 100644
  	quantisation = run->mpeg2.quantisation;
  
  	/* Activate MPEG engine. */
-@@ -123,8 +150,10 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+@@ -124,8 +151,10 @@ static int cedrus_mpeg2_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
  	reg |= VE_DEC_MPEG_MP12HDR_Q_SCALE_TYPE(pic->flags & V4L2_MPEG2_PIC_FLAG_Q_SCALE_TYPE);
  	reg |= VE_DEC_MPEG_MP12HDR_INTRA_VLC_FORMAT(pic->flags & V4L2_MPEG2_PIC_FLAG_INTRA_VLC);
  	reg |= VE_DEC_MPEG_MP12HDR_ALTERNATE_SCAN(pic->flags & V4L2_MPEG2_PIC_FLAG_ALT_SCAN);
@@ -154,7 +153,7 @@ index 9bd7f3ded83a..17a305730fbf 100644
  
  	cedrus_write(dev, VE_DEC_MPEG_MP12HDR, reg);
  
-@@ -236,8 +265,9 @@ static void cedrus_mpeg2_trigger(struct cedrus_ctx *ctx)
+@@ -248,8 +277,9 @@ static void cedrus_mpeg2_trigger(struct cedrus_ctx *ctx)
  	u32 reg;
  
  	/* Trigger MPEG engine. */
@@ -167,7 +166,7 @@ index 9bd7f3ded83a..17a305730fbf 100644
  	cedrus_write(dev, VE_DEC_MPEG_TRIGGER, reg);
  }
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_video.c b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
-index 2521315abdb7..93a9cc0d3cfd 100644
+index 9743f0b..6290d6a 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
 @@ -35,6 +35,11 @@ static struct cedrus_format cedrus_formats[] = {
@@ -182,7 +181,7 @@ index 2521315abdb7..93a9cc0d3cfd 100644
  	{
  		.pixelformat	= V4L2_PIX_FMT_H264_SLICE,
  		.directions	= CEDRUS_DECODE_SRC,
-@@ -120,6 +125,7 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
+@@ -222,6 +227,7 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt,
  
  	switch (pix_fmt->pixelformat) {
  	case V4L2_PIX_FMT_MPEG2_SLICE:
@@ -190,7 +189,7 @@ index 2521315abdb7..93a9cc0d3cfd 100644
  	case V4L2_PIX_FMT_H264_SLICE:
  	case V4L2_PIX_FMT_HEVC_SLICE:
  	case V4L2_PIX_FMT_VP8_FRAME:
-@@ -347,6 +353,7 @@ static int cedrus_s_fmt_vid_out_p(struct cedrus_ctx *ctx,
+@@ -518,6 +524,7 @@ static int cedrus_s_fmt_vid_out_p(struct cedrus_ctx *ctx,
  
  	switch (ctx->src_fmt.pixelformat) {
  	case V4L2_PIX_FMT_MPEG2_SLICE:
@@ -198,6 +197,3 @@ index 2521315abdb7..93a9cc0d3cfd 100644
  		ctx->current_codec = &cedrus_dec_ops_mpeg2;
  		break;
  	case V4L2_PIX_FMT_H264_SLICE:
--- 
-2.55.0
-
