@@ -1,23 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 4 Dec 2026 08:10:00 +0000
+Date: Thu, 10 Dec 2026 06:30:08 +0000
 Subject: media: sun8i-rotate: set the field of OUTPUT buffers
 
-The driver has no buf_out_validate, so an OUTPUT buffer queued with
-V4L2_FIELD_ANY keeps that value. v4l2-compliance -s fails its six MMAP
-streaming tests on it:
+The driver has no buf_out_validate, so an OUTPUT buffer queued
+with V4L2_FIELD_ANY keeps that value and v4l2-compliance -s
+fails its MMAP streaming tests. Replace V4L2_FIELD_ANY with
+V4L2_FIELD_NONE and reject every other field, as the formats
+are progressive only.
 
-  fail: v4l2-test-buffers.cpp(240): g_field() == V4L2_FIELD_ANY
-
-Replace V4L2_FIELD_ANY with V4L2_FIELD_NONE and reject every other
-field, as the formats are progressive only.
-
-Assisted-by: LLM
+Fixes: d77182ada3d4 ("media: sun8i: Add Allwinner A83T Rotate driver")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
-@@ -449,6 +449,18 @@
+@@ -450,6 +450,18 @@ static int rotate_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
  	return 0;
  }
  
@@ -36,7 +33,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int rotate_buf_prepare(struct vb2_buffer *vb)
  {
  	struct vb2_queue *vq = vb->vb2_queue;
-@@ -523,6 +535,7 @@
+@@ -524,6 +536,7 @@ static void rotate_stop_streaming(struct vb2_queue *vq)
  
  static const struct vb2_ops rotate_qops = {
  	.queue_setup		= rotate_queue_setup,

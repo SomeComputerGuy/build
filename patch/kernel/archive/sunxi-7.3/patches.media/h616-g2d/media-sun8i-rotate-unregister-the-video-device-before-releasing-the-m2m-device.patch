@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 12 Dec 2026 09:30:16 +0000
+Subject: media: sun8i-rotate: unregister the video device before releasing the m2m device
+
+rotate_remove() calls v4l2_m2m_release() before
+video_unregister_device(), and dev is devm memory. Unbinding
+with the node open leaves the open/release paths and the IRQ
+handler using freed memory. Unregister first, and free dev in
+the video device release callback instead. Free the IRQ in the
+callback too: devm would release it after the callback frees dev.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
+@@ -157,6 +157,8 @@ struct rotate_dev {
+ 
+ 	struct reset_control	*rstc;
+ 
++	int			irq;
++
+ 	struct delayed_work	watchdog_work;
+ };
+ 
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -802,13 +802,24 @@ static const struct v4l2_file_operations rotate_fops = {
+ 	.mmap		= v4l2_m2m_fop_mmap,
+ };
+ 
++static void rotate_device_release(struct video_device *vfd)
++{
++	struct rotate_dev *dev = container_of(vfd, struct rotate_dev, vfd);
++
++	if (dev->irq)
++		free_irq(dev->irq, dev);
++	v4l2_device_unregister(&dev->v4l2_dev);
++	v4l2_m2m_release(dev->m2m_dev);
++	kfree(dev);
++}
++
+ static const struct video_device rotate_video_device = {
+ 	.name		= ROTATE_NAME,
+ 	.vfl_dir	= VFL_DIR_M2M,
+ 	.fops		= &rotate_fops,
+ 	.ioctl_ops	= &rotate_ioctl_ops,
+ 	.minor		= -1,
+-	.release	= video_device_release_empty,
++	.release	= rotate_device_release,
+ 	.device_caps	= V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING,
+ };
+ 
+@@ -822,33 +833,39 @@ static int rotate_probe(struct platform_device *pdev)
+ 	struct video_device *vfd;
+ 	int irq, ret;
+ 
+-	dev = devm_kzalloc(&pdev->dev, sizeof(*dev), GFP_KERNEL);
++	dev = kzalloc_obj(*dev);
+ 	if (!dev)
+ 		return -ENOMEM;
+ 
+ 	dev->vfd = rotate_video_device;
+ 	dev->dev = &pdev->dev;
+ 	dev->variant = device_get_match_data(&pdev->dev);
+-	if (!dev->variant)
+-		return -EINVAL;
++	if (!dev->variant) {
++		ret = -EINVAL;
++		goto err_free;
++	}
+ 
+ 	INIT_DELAYED_WORK(&dev->watchdog_work, rotate_watchdog);
+ 
+ 	irq = platform_get_irq(pdev, 0);
+-	if (irq <= 0)
+-		return irq;
++	if (irq <= 0) {
++		ret = irq;
++		goto err_free;
++	}
+ 
+-	ret = devm_request_irq(dev->dev, irq, rotate_irq,
+-			       0, dev_name(dev->dev), dev);
++	ret = request_irq(irq, rotate_irq, 0, dev_name(dev->dev), dev);
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to request IRQ\n");
+ 
+-		return ret;
++		goto err_free;
+ 	}
++	dev->irq = irq;
+ 
+ 	dev->base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(dev->base))
+-		return PTR_ERR(dev->base);
++	if (IS_ERR(dev->base)) {
++		ret = PTR_ERR(dev->base);
++		goto err_free;
++	}
+ 
+ 	if (dev->variant->g2d_top) {
+ 		dev->top = dev->base;
+@@ -859,28 +876,32 @@ static int rotate_probe(struct platform_device *pdev)
+ 	if (IS_ERR(dev->bus_clk)) {
+ 		dev_err(dev->dev, "Failed to get bus clock\n");
+ 
+-		return PTR_ERR(dev->bus_clk);
++		ret = PTR_ERR(dev->bus_clk);
++		goto err_free;
+ 	}
+ 
+ 	dev->mod_clk = devm_clk_get(dev->dev, "mod");
+ 	if (IS_ERR(dev->mod_clk)) {
+ 		dev_err(dev->dev, "Failed to get mod clock\n");
+ 
+-		return PTR_ERR(dev->mod_clk);
++		ret = PTR_ERR(dev->mod_clk);
++		goto err_free;
+ 	}
+ 
+ 	dev->mbus_clk = devm_clk_get_optional(dev->dev, "mbus");
+ 	if (IS_ERR(dev->mbus_clk)) {
+ 		dev_err(dev->dev, "Failed to get mbus clock\n");
+ 
+-		return PTR_ERR(dev->mbus_clk);
++		ret = PTR_ERR(dev->mbus_clk);
++		goto err_free;
+ 	}
+ 
+ 	dev->rstc = devm_reset_control_get(dev->dev, NULL);
+ 	if (IS_ERR(dev->rstc)) {
+ 		dev_err(dev->dev, "Failed to get reset control\n");
+ 
+-		return PTR_ERR(dev->rstc);
++		ret = PTR_ERR(dev->rstc);
++		goto err_free;
+ 	}
+ 
+ 	mutex_init(&dev->dev_mutex);
+@@ -889,7 +910,7 @@ static int rotate_probe(struct platform_device *pdev)
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to register V4L2 device\n");
+ 
+-		return ret;
++		goto err_free;
+ 	}
+ 
+ 	vfd = &dev->vfd;
+@@ -915,6 +936,7 @@ static int rotate_probe(struct platform_device *pdev)
+ 		v4l2_err(&dev->v4l2_dev,
+ 			 "Failed to initialize V4L2 M2M device\n");
+ 		ret = PTR_ERR(dev->m2m_dev);
++		dev->m2m_dev = NULL;
+ 
+ 		goto err_video;
+ 	}
+@@ -926,9 +948,16 @@ static int rotate_probe(struct platform_device *pdev)
+ 	return 0;
+ 
+ err_video:
++	/* rotate_device_release() unregisters the v4l2 device and frees dev */
+ 	video_unregister_device(&dev->vfd);
++
++	return ret;
+ err_v4l2:
+ 	v4l2_device_unregister(&dev->v4l2_dev);
++err_free:
++	if (dev->irq)
++		free_irq(dev->irq, dev);
++	kfree(dev);
+ 
+ 	return ret;
+ }
+@@ -938,9 +967,7 @@ static void rotate_remove(struct platform_device *pdev)
+ 	struct rotate_dev *dev = platform_get_drvdata(pdev);
+ 
+ 	cancel_delayed_work_sync(&dev->watchdog_work);
+-	v4l2_m2m_release(dev->m2m_dev);
+ 	video_unregister_device(&dev->vfd);
+-	v4l2_device_unregister(&dev->v4l2_dev);
+ 
+ 	pm_runtime_force_suspend(&pdev->dev);
+ }
