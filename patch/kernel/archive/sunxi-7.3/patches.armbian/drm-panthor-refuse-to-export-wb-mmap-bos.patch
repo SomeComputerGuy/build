@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maíra Canal <mcanal@igalia.com>
+Date: Sun, 22 Nov 2026 19:14:52 -0300
+Subject: [PATCH] drm/panthor: Refuse to export WB_MMAP BOs
+
+When a buffer is shared through dma-buf, clients are expected to bracket
+their CPU accesses with DMA_BUF_IOCTL_SYNC, but there's no way to ensure
+they do. With WC mappings, there are no CPU cache lines to maintain, so
+waiting on fences is enough. With WB mappings, a missed sync can leave
+dirty cache lines behind, which may later be written back over data the
+GPU produced for another client.
+
+To avoid this, don't allow WB_MMAP BOs to be shared. PanVK already keeps
+WB_MMAP BOs private, so this makes the kernel enforce the same policy.
+
+Suggested-by: Faith Ekstrand <faith.ekstrand@collabora.com>
+Suggested-by: Boris Brezillon <boris.brezillon@collabora.com>
+Signed-off-by: Maíra Canal <mcanal@igalia.com>
+---
+ drivers/gpu/drm/panthor/panthor_gem.c | 4 ++++
+ include/uapi/drm/panthor_drm.h        | 2 ++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/drivers/gpu/drm/panthor/panthor_gem.c b/drivers/gpu/drm/panthor/panthor_gem.c
+index 75d462f..e4262c1 100644
+--- a/drivers/gpu/drm/panthor/panthor_gem.c
++++ b/drivers/gpu/drm/panthor/panthor_gem.c
+@@ -577,6 +577,10 @@ panthor_gem_prime_export(struct drm_gem_object *obj, int flags)
+ 	if (to_panthor_bo(obj)->exclusive_vm_root_gem)
+ 		return ERR_PTR(-EINVAL);
+ 
++	/* WB_MMAP BOs can't be shared. */
++	if (to_panthor_bo(obj)->flags & DRM_PANTHOR_BO_WB_MMAP)
++		return ERR_PTR(-EINVAL);
++
+ 	return drm_gem_dmabuf_export(dev, &exp_info);
+ }
+ 
+diff --git a/include/uapi/drm/panthor_drm.h b/include/uapi/drm/panthor_drm.h
+index a2ff0f4..8f3a3e6 100644
+--- a/include/uapi/drm/panthor_drm.h
++++ b/include/uapi/drm/panthor_drm.h
+@@ -771,6 +771,8 @@ enum drm_panthor_bo_flags {
+ 	 * CPU map the buffer object in userspace by forcing the "Write-Back
+ 	 * Cacheable" cacheability attribute. The mapping otherwise uses the
+ 	 * "Non-Cacheable" attribute if the GPU is not IO coherent.
++	 *
++	 * Buffer objects created with this flag can't be exported.
+ 	 */
+ 	DRM_PANTHOR_BO_WB_MMAP = (1 << 1),
+ };
