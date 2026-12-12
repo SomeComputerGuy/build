@@ -194,12 +194,12 @@ index d7d46d4..22b6a31 100644
 @@ -1069,6 +1076,8 @@ static int sun50i_mixer_atomic_check(struct sunxi_engine *engine,
  
  static const struct sunxi_engine_ops sun50i_engine_ops = {
- 	.sync			= sun8i_mixer_sync,
+ 	.sync		= sun8i_mixer_sync,
 +	.hold_event		= true,
 +	.rcq_finished		= sun8i_mixer_rcq_finished,
- 	.atomic_check		= sun50i_mixer_atomic_check,
- 	.commit			= sun8i_mixer_commit,
- 	.layers_init		= sun50i_layers_init,
+ 	.commit		= sun8i_mixer_commit,
+ 	.layers_init	= sun50i_layers_init,
+ 	.mode_set	= sun8i_mixer_mode_set,
 diff --git a/drivers/gpu/drm/sun4i/sun8i_rdma.c b/drivers/gpu/drm/sun4i/sun8i_rdma.c
 index e390e7c..23db950 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_rdma.c
