@@ -1,0 +1,114 @@
+From e5171cd0c98834d10f1168ee554d5630c33fd76e Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 13 Nov 2026 19:23:13 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: Enable HDMI 3D modes on H616
+
+Expose the frame packing, top-and-bottom and side-by-side (half) modes
+of the sink on H616, whose TCON TV and mixer run the doubled frame
+packing timings. Check the clock limits against the frame packing
+clock.
+
+[aiyengar: this tree has no separate H616 quirks yet, so add
+sun50i_h616_quirks for the h616 compatible the H616 DTS node already
+lists first; H6 keeps sun50i_h6_quirks without stereo]
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 27 ++++++++++++++++++++++++---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h |  1 +
+ 2 files changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+index 5d1938b..23c01aa 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -32,12 +32,22 @@ sun8i_dw_hdmi_encoder_helper_funcs = {
+ 	.mode_set = sun8i_dw_hdmi_encoder_mode_set,
+ };
+ 
++/* Frame packing sends both views as one frame, at twice the clock. */
++static int sun8i_dw_hdmi_mode_clock(const struct drm_display_mode *mode)
++{
++	if ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
++	    DRM_MODE_FLAG_3D_FRAME_PACKING)
++		return mode->clock * 2;
++
++	return mode->clock;
++}
++
+ static enum drm_mode_status
+ sun8i_dw_hdmi_mode_valid_a83t(struct dw_hdmi *hdmi, void *data,
+ 			      const struct drm_display_info *info,
+ 			      const struct drm_display_mode *mode)
+ {
+-	if (mode->clock > 297000)
++	if (sun8i_dw_hdmi_mode_clock(mode) > 297000)
+ 		return MODE_CLOCK_HIGH;
+ 
+ 	return MODE_OK;
+@@ -49,7 +59,7 @@ sun8i_dw_hdmi_mode_valid_a80(struct dw_hdmi *hdmi, void *data,
+ 			     const struct drm_display_mode *mode)
+ {
+ 	/* The A80 DE 1.0 backend does not scan out above 1080p60 cleanly */
+-	if (mode->clock > 148500)
++	if (sun8i_dw_hdmi_mode_clock(mode) > 148500)
+ 		return MODE_CLOCK_HIGH;
+ 
+ 	return MODE_OK;
+@@ -64,7 +74,7 @@ sun8i_dw_hdmi_mode_valid_h6(struct dw_hdmi *hdmi, void *data,
+ 	 * Controller support maximum of 594 MHz, which correlates to
+ 	 * 4K@60Hz 4:4:4 or RGB.
+ 	 */
+-	if (mode->clock > 594000)
++	if (sun8i_dw_hdmi_mode_clock(mode) > 594000)
+ 		return MODE_CLOCK_HIGH;
+ 
+ 	return MODE_OK;
+@@ -202,6 +212,7 @@ static int sun8i_dw_hdmi_bind(struct device *dev, struct device *master,
+ 
+ 	plat_data->mode_valid = hdmi->quirks->mode_valid;
+ 	plat_data->use_drm_infoframe = hdmi->quirks->use_drm_infoframe;
++	plat_data->stereo_allowed = hdmi->quirks->stereo_allowed;
+ 	sun8i_hdmi_phy_set_ops(hdmi->phy, plat_data);
+ 
+ 	platform_set_drvdata(pdev, hdmi);
+@@ -271,6 +282,12 @@ static const struct sun8i_dw_hdmi_quirks sun50i_h6_quirks = {
+ 	.use_drm_infoframe = true,
+ };
+ 
++static const struct sun8i_dw_hdmi_quirks sun50i_h616_quirks = {
++	.mode_valid = sun8i_dw_hdmi_mode_valid_h6,
++	.use_drm_infoframe = true,
++	.stereo_allowed = true,
++};
++
+ static const struct of_device_id sun8i_dw_hdmi_dt_ids[] = {
+ 	{
+ 		.compatible = "allwinner,sun8i-a83t-dw-hdmi",
+@@ -284,6 +301,10 @@ static const struct of_device_id sun8i_dw_hdmi_dt_ids[] = {
+ 		.compatible = "allwinner,sun50i-h6-dw-hdmi",
+ 		.data = &sun50i_h6_quirks,
+ 	},
++	{
++		.compatible = "allwinner,sun50i-h616-dw-hdmi",
++		.data = &sun50i_h616_quirks,
++	},
+ 	{ /* sentinel */ },
+ };
+ MODULE_DEVICE_TABLE(of, sun8i_dw_hdmi_dt_ids);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+index df94f83..f9ec131 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h
+@@ -176,6 +176,7 @@ struct sun8i_dw_hdmi_quirks {
+ 					   const struct drm_display_info *info,
+ 					   const struct drm_display_mode *mode);
+ 	unsigned int use_drm_infoframe : 1;
++	unsigned int stereo_allowed : 1;
+ };
+ 
+ struct sun8i_dw_hdmi {
+-- 
+2.55.0
+
