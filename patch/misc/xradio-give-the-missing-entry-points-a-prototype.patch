@@ -1,54 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Mon, 2 Nov 2026 12:00:00 +0000
-Subject: xradio: fix -Wempty-body and -Wmissing-prototypes warnings
+From: Luka Gejak <luka.gejak@linux.dev>
+Date: Sun, 11 Oct 2026 07:55:14 +0000
+Subject: xradio: give the missing entry points a prototype
 
-The debug printk macros in debug.h expand to nothing, so every
-"if (x) wsm_printk(...);" / "else ap_printk(...);" becomes an empty
-body and gcc warns with -Wempty-body. Define them as
-"do { } while (0)" instead.
-
-Functions only used inside main.c and sta.c are made static.
-main.c and p2p.c now include their own headers (main.h, p2p.h) so
-xradio_core_init(), xradio_core_deinit() and xradio_frame_monitor()
-are checked against their prototypes.
-
-No functional change.
-
-Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+main.c defines the core entry points and four common helpers without ever
+seeing a prototype in that translation unit, and p2p.c defines
+xradio_frame_monitor without including p2p.h, so the build reports eight
+missing prototype warnings and those become errors in a kernel that
+treats warnings as errors.  Include main.h and p2p.h, and make the four
+helpers static since nothing outside main.c calls them.  The off channel
+tx work function in sta.c is only referenced by the work item that uses
+it, so make it static as well.
 ---
- drivers/net/wireless/xradio/debug.h | 14 +++++++-------
- drivers/net/wireless/xradio/main.c  |  9 +++++----
- drivers/net/wireless/xradio/p2p.c   |  1 +
- drivers/net/wireless/xradio/sta.c   |  2 +-
- 4 files changed, 14 insertions(+), 12 deletions(-)
+ drivers/net/wireless/xradio/main.c | 9 +++++----
+ drivers/net/wireless/xradio/p2p.c  | 1 +
+ drivers/net/wireless/xradio/sta.c  | 2 +-
+ 3 files changed, 7 insertions(+), 5 deletions(-)
 
-diff --git a/drivers/net/wireless/xradio/debug.h b/drivers/net/wireless/xradio/debug.h
-index 30a59f37d..90fc3b309 100644
---- a/drivers/net/wireless/xradio/debug.h
-+++ b/drivers/net/wireless/xradio/debug.h
-@@ -11,12 +11,12 @@
- #ifndef XRADIO_DEBUG_H_INCLUDED
- #define XRADIO_DEBUG_H_INCLUDED
- 
--#define xradio_dbg(level, ...)
--#define txrx_printk(level, ...)
--#define wsm_printk(level, ...)
--#define sta_printk(level, ...)
--#define scan_printk(level, ...)
--#define ap_printk(level, ...)
--#define pm_printk(level, ...)
-+#define xradio_dbg(level, ...)	do { } while (0)
-+#define txrx_printk(level, ...)	do { } while (0)
-+#define wsm_printk(level, ...)	do { } while (0)
-+#define sta_printk(level, ...)	do { } while (0)
-+#define scan_printk(level, ...)	do { } while (0)
-+#define ap_printk(level, ...)	do { } while (0)
-+#define pm_printk(level, ...)	do { } while (0)
- 
- #endif /* XRADIO_DEBUG_H_INCLUDED */
 diff --git a/drivers/net/wireless/xradio/main.c b/drivers/net/wireless/xradio/main.c
-index 5509e9220..71dfcee43 100644
+index dd64ec1..d44f9c4 100644
 --- a/drivers/net/wireless/xradio/main.c
 +++ b/drivers/net/wireless/xradio/main.c
 @@ -25,6 +25,7 @@
@@ -96,7 +66,7 @@ index 5509e9220..71dfcee43 100644
  	struct xradio_common *hw_priv = dev->priv;
  
 diff --git a/drivers/net/wireless/xradio/p2p.c b/drivers/net/wireless/xradio/p2p.c
-index f32fb4331..91be9d569 100644
+index f32fb43..91be9d5 100644
 --- a/drivers/net/wireless/xradio/p2p.c
 +++ b/drivers/net/wireless/xradio/p2p.c
 @@ -1,4 +1,5 @@
@@ -106,7 +76,7 @@ index f32fb4331..91be9d569 100644
  #ifdef TES_P2P_0002_ROC_RESTART
  ///w, TES_P2P_0002 WorkAround:
 diff --git a/drivers/net/wireless/xradio/sta.c b/drivers/net/wireless/xradio/sta.c
-index 6fd4fdbc8..4d6f823dc 100644
+index d769b81..62232cd 100644
 --- a/drivers/net/wireless/xradio/sta.c
 +++ b/drivers/net/wireless/xradio/sta.c
 @@ -1290,7 +1290,7 @@ int xradio_setup_mac(struct xradio_common *hw_priv)
@@ -119,5 +89,5 @@ index 6fd4fdbc8..4d6f823dc 100644
  	struct xradio_vif *priv =
  	container_of(work, struct xradio_vif, pending_offchanneltx_work.work);
 -- 
-Armbian
+2.55.0
 

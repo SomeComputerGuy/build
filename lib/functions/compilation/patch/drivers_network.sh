@@ -315,7 +315,9 @@ driver_xradio_xr819() {
 
 		process_patch_file "${SRC}/patch/misc/xradio-Switching-from-del_timer_sync-to-timer_delete_sync.patch" "applying"
 		# -Wempty-body (empty debug macros) and -Wmissing-prototypes fixes
-		process_patch_file "${SRC}/patch/misc/xradio-fix-empty-body-and-missing-prototypes.patch" "applying"
+		# -Wempty-body and -Wmissing-prototypes fixes: Luka Gejak, fifteenhex/xradio PR 33
+		process_patch_file "${SRC}/patch/misc/xradio-make-the-logging-macros-an-empty-statement.patch" "applying"
+		process_patch_file "${SRC}/patch/misc/xradio-give-the-missing-entry-points-a-prototype.patch" "applying"
 		display_alert "Done adding" "Wireless drivers for Xradio XR819 ${xradio_xr819_ver}" "info"
 	else
 		display_alert "Skipping" "Wireless drivers for Xradio XR819 ${xradio_xr819_ver}" "info"
