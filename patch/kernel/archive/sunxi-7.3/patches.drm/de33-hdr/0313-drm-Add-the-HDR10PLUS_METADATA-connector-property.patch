@@ -14,7 +14,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/include/uapi/drm/drm_mode.h
 +++ b/include/uapi/drm/drm_mode.h
-@@ -1090,6 +1090,50 @@
+@@ -1090,6 +1090,55 @@
  };
  
  /**
@@ -24,6 +24,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 + * application 4), sent to the sink in the HDR10+ vendor specific
 + * InfoFrame (OUI 0x90848b). Set in the same atomic commit as the
 + * frame it describes.
++ *
++ * The connector check requires the sink to support the application
++ * version used, an HDR_OUTPUT_METADATA blob with ST2084 EOTF and 10
++ * bits per channel or more. The targeted luminance is limited to
++ * 1007 cd/m2 and the reserved bytes must be zero.
 + *
 + * Values are coded as in ST 2094-40, except the targeted luminance
 + * which is in cd/m2:
@@ -243,7 +248,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
 --- a/drivers/gpu/drm/display/drm_hdmi_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_helper.c
-@@ -79,6 +79,113 @@
+@@ -79,6 +79,142 @@
  }
  EXPORT_SYMBOL(drm_hdmi_infoframe_set_hdr_metadata);
  
@@ -299,7 +304,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 + *
 + * Validates the HDR10PLUS_METADATA blob against the sink capabilities
 + * and the field ranges of &struct hdr10plus_metadata. A missing blob
-+ * is valid.
++ * is valid. A present blob requires an HDR_OUTPUT_METADATA blob with
++ * ST2084 EOTF and 10 bits per channel or more, an application version
++ * not above the sink version, targeted luminance at most 1007 cd/m2
++ * and zero reserved bytes.
 + *
 + * Return: 0 on success or a negative error code on failure.
 + */
@@ -319,6 +327,32 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		return -EINVAL;
 +
 +	metadata = conn_state->hdr10plus_metadata->data;
++
++	if (metadata->application_version >
++	    connector->display_info.hdmi.hdr10plus_app_version)
++		return -EINVAL;
++
++	if (metadata->targeted_system_display_maximum_luminance > 1007)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(metadata->reserved); i++) {
++		if (metadata->reserved[i])
++			return -EINVAL;
++	}
++
++	if (!conn_state->hdr_output_metadata)
++		return -EINVAL;
++
++	if (((struct hdr_output_metadata *)
++	     conn_state->hdr_output_metadata->data)->hdmi_metadata_type1.eotf !=
++	    HDMI_EOTF_SMPTE_ST2084)
++		return -EINVAL;
++
++	if (conn_state->max_bpc && conn_state->max_bpc < 10)
++		return -EINVAL;
++
++	if (connector->display_info.bpc && connector->display_info.bpc < 10)
++		return -EINVAL;
 +
 +	if (metadata->application_version > 1 ||
 +	    metadata->tone_mapping_flag > 1 ||

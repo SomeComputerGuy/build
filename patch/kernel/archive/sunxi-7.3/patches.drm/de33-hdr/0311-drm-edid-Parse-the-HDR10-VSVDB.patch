@@ -20,7 +20,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +{
 +	const u8 *data = cea_db_data(db);
 +
-+	return cea_db_tag(db) == CTA_DB_EXTENDED_TAG &&
++	return cea_db_is_extended_tag(db, CTA_EXT_DB_VENDOR) &&
 +		cea_db_payload_len(db) >= 5 &&
 +		oui(data[3], data[2], data[1]) == HDR10PLUS_IEEE_OUI;
 +}

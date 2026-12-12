@@ -7,14 +7,22 @@ HDR10PLUS_METADATA is set (and the sink declared HDR10+ in its
 VSVDB), program the HDR10+ InfoFrame into it instead of the HDMI
 Forum or HDMI 1.4 vendor InfoFrame, like the vendor driver does.
 dw_hdmi_write_hdr10plus_infoframe() rewrites the slot without a
-mode set for per-frame updates.
+mode set for per-frame updates. Modes that need the slot for HDMI
+VIC, 3D or ALLM signalling reject the blob in atomic_check and
+never take the slot here.
 
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
-@@ -2067,6 +2067,81 @@
+@@ -169,4 +169,5 @@
+ 	struct mutex mutex;		/* for state below and previous_mode */
+ 	enum drm_connector_force force;	/* mutex-protected force state */
+ 	struct drm_connector *curr_conn;/* current connector (only valid when !disabled) */
++	const struct drm_connector_state *curr_conn_state; /* new state, set at enable */
+ 	bool disabled;			/* DRM has disabled our bridge */
+@@ -2067,6 +2067,82 @@
  	       connector->display_info.hdmi.allm;
  }
  
@@ -95,22 +103,64 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +
  static void hdmi_config_vendor_specific_infoframe(struct dw_hdmi *hdmi,
  						  const struct drm_connector *connector,
++						  const struct drm_connector_state *conn_state,
  						  const struct drm_display_mode *mode)
-@@ -2081,6 +2156,14 @@
+@@ -2081,6 +2156,20 @@
  	hdmi_mask_writeb(hdmi, 0, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_VSD_OFFSET,
  			HDMI_FC_DATAUTO0_VSD_MASK);
  
 +	/*
 +	 * The controller has a single vendor specific InfoFrame slot.
-+	 * HDR10+ dynamic metadata takes it over the HDMI Forum and
-+	 * HDMI 1.4 vendor InfoFrames while it is set.
++	 * HDR10+ may take it only when the mode needs no HDMI VIC, 3D
++	 * or ALLM signalling there. atomic_check rejects the blob for
++	 * such modes; this guard keeps the slot intact regardless.
 +	 */
-+	if (hdmi_config_hdr10plus_infoframe(hdmi, connector->state))
++	if (!drm_hdmi_vendor_infoframe_from_display_mode(&frame, connector,
++							mode) &&
++	    !frame.vic && frame.s3d_struct == HDMI_3D_STRUCTURE_INVALID &&
++	    !(conn_state->content_type == DRM_MODE_CONTENT_TYPE_GAME &&
++	      connector->display_info.hdmi.allm) &&
++	    hdmi_config_hdr10plus_infoframe(hdmi, conn_state))
 +		return;
 +
  	err = drm_hdmi_vendor_infoframe_from_display_mode(&frame, connector,
  							  mode);
  	if (err < 0)
+@@ -2256,7 +2257,12 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
+ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
+ 			 const struct drm_connector *connector,
++			 const struct drm_connector_state *conn_state,
+ 			 const struct drm_display_mode *mode)
+ {
+ 	int ret;
++
++	/* Resume and HPD power-on have no atomic state; use the live one. */
++	if (!conn_state)
++		conn_state = connector->state;
+ 
+ 	hdmi_disable_overflow_interrupts(hdmi);
+@@ -2328,3 +2334,3 @@
+ 		hdmi_config_AVI(hdmi, connector, mode);
+-		hdmi_config_vendor_specific_infoframe(hdmi, connector, mode);
++		hdmi_config_vendor_specific_infoframe(hdmi, connector, conn_state, mode);
+ 		hdmi_config_drm_infoframe(hdmi, connector);
+@@ -2402,3 +2408,3 @@
+ 	 * is only be called when !hdmi->disabled.
+ 	 */
+-	dw_hdmi_setup(hdmi, hdmi->curr_conn, &hdmi->previous_mode);
++	dw_hdmi_setup(hdmi, hdmi->curr_conn, hdmi->curr_conn_state, &hdmi->previous_mode);
+@@ -2998,4 +3004,5 @@
+ 	mutex_lock(&hdmi->mutex);
+ 	hdmi->disabled = true;
+ 	hdmi->curr_conn = NULL;
++	hdmi->curr_conn_state = NULL;
+ 	dw_hdmi_update_power(hdmi);
+@@ -3055,4 +3062,5 @@
+ 	mutex_lock(&hdmi->mutex);
+ 	hdmi->disabled = false;
+ 	hdmi->curr_conn = connector;
++	hdmi->curr_conn_state = drm_atomic_get_new_connector_state(state, connector);
+ 	dw_hdmi_update_power(hdmi);
 --- a/include/drm/bridge/dw_hdmi.h
 +++ b/include/drm/bridge/dw_hdmi.h
 @@ -8,6 +8,7 @@

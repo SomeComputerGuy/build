@@ -257,25 +257,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static int
  hdmi_vendor_any_infoframe_check_only(const union hdmi_vendor_any_infoframe *frame)
  {
-@@ -981,6 +1136,8 @@
- 		return hdmi_vendor_infoframe_check(&frame->hdmi);
- 	case HDMI_FORUM_IEEE_OUI:
- 		return hdmi_forum_vendor_infoframe_check(&frame->hdmi_forum);
-+	case HDR10PLUS_IEEE_OUI:
-+		return hdmi_hdr10plus_infoframe_check(&frame->hdr10plus);
- 	default:
- 		return -EINVAL;
- 	}
-@@ -1005,6 +1162,9 @@
- 	case HDMI_FORUM_IEEE_OUI:
- 		return hdmi_forum_vendor_infoframe_pack_only(&frame->hdmi_forum,
- 							     buffer, size);
-+	case HDR10PLUS_IEEE_OUI:
-+		return hdmi_hdr10plus_infoframe_pack_only(&frame->hdr10plus,
-+							  buffer, size);
- 	default:
- 		return -EINVAL;
- 	}
 @@ -1629,6 +1789,10 @@
  	hdmi_infoframe_log_header(level, dev,
  				  (const struct hdmi_any_infoframe *)frame);
