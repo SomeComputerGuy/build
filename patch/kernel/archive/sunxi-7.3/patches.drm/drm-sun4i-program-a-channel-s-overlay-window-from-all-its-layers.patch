@@ -345,7 +345,7 @@ index 1e3155d..9b2b273 100644
  		if (!ch->attached)
  			continue;
  
-@@ -707,12 +913,71 @@ static void sun8i_mixer_wait_for_scanout(struct sunxi_engine *engine,
+@@ -707,14 +913,73 @@ static void sun8i_mixer_wait_for_scanout(struct sunxi_engine *engine,
  			mixer->engine.node);
  }
  
@@ -409,12 +409,16 @@ index 1e3155d..9b2b273 100644
 +
  static const struct sunxi_engine_ops sun50i_engine_ops = {
 -	.sync		= sun8i_mixer_sync,
+-	.hold_event		= true,
+-	.rcq_finished		= sun8i_mixer_rcq_finished,
 -	.commit		= sun8i_mixer_commit,
 -	.layers_init	= sun50i_layers_init,
 -	.mode_set	= sun8i_mixer_mode_set,
 -	.format_valid	= sun8i_mixer_format_valid,
 +	.sync			= sun8i_mixer_sync,
 +	.atomic_check		= sun50i_mixer_atomic_check,
++	.hold_event		= true,
++	.rcq_finished		= sun8i_mixer_rcq_finished,
 +	.commit			= sun8i_mixer_commit,
 +	.layers_init		= sun50i_layers_init,
 +	.mode_set		= sun8i_mixer_mode_set,
