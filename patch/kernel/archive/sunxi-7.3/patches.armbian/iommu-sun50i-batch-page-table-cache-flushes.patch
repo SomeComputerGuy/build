@@ -25,16 +25,13 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -336,6 +336,50 @@ static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
+@@ -336,6 +336,45 @@
  	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
  }
  
 +/*
-+ * Clean the page-table entries covering [iova, iova + size) to DRAM.
-+ * map/unmap only write the entries; the core calls iotlb_sync_map after
-+ * a map_sg and iotlb_sync after an unmap_sg, before any device can use
-+ * the range, so this replaces a dma_sync per 4 KiB page. Only the
-+ * covered entries are cleaned in the first and last table.
++ * The core calls .iotlb_sync_map after a map and .iotlb_sync after an
++ * unmap, before the range is used.
 + */
 +static void sun50i_iommu_sync_pt_range(struct sun50i_iommu_domain *sun50i_domain,
 +				       unsigned long iova, size_t size)
@@ -42,7 +39,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	unsigned int first, last, idx;
 +	u32 first_pte, last_pte;
 +
-+	if (!sun50i_domain->iommu || !size)
++	if (!size)
 +		return;
 +
 +	first = sun50i_iova_get_dte_index(iova);
@@ -69,21 +66,17 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		else
 +			sun50i_table_flush(sun50i_domain, pt, NUM_PT_ENTRIES);
 +	}
-+	sun50i_table_flush(sun50i_domain, &sun50i_domain->dt[first],
-+			   last - first + 1);
 +}
 +
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -431,6 +475,14 @@ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
+@@ -431,6 +470,12 @@
  	if (!iommu)
  		return;
  
 +	/*
-+	 * With a flush queue the core defers unmaps to this call instead of
-+	 * .iotlb_sync, and passes no range: clean every page table. In strict
-+	 * mode .iotlb_sync already cleaned its range above us.
++	 * Unmaps queued by the flush queue have no range here.
 +	 */
 +	if (domain->type == IOMMU_DOMAIN_DMA_FQ)
 +		sun50i_iommu_sync_pt_range(sun50i_domain, 0, (size_t)-1);
@@ -91,7 +84,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_flush_all_tlb(iommu);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -443,6 +495,7 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -443,6 +488,7 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -99,19 +92,18 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,6 +506,11 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -453,6 +499,10 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
 +	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
 +
-+	if (gather->end > gather->start)
-+		sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
-+					   gather->end - gather->start + 1);
++	sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
++				   gather->end - gather->start + 1);
  	sun50i_iommu_flush_iotlb_all(domain);
  }
  
-@@ -672,7 +730,6 @@ static int sun50i_iommu_map(struct iommu_domain *domain, unsigned long iova,
+@@ -672,7 +722,6 @@
  		paddr += SPAGE_SIZE;
  	}
  
@@ -119,7 +111,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	*mapped = size;
  
  out:
-@@ -701,7 +758,6 @@ static size_t sun50i_iommu_unmap(struct iommu_domain *domain, unsigned long iova
+@@ -701,7 +750,6 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
