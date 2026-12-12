@@ -9,16 +9,47 @@ were handled after drm_sched_fini(). disable_work_sync() also came
 after the fini loop, so a reset already running could restart
 schedulers being torn down.
 
-Suspend the IRQs here, and stop the reset work first.
+Suspend the IRQs here, stop the reset work first, and tear the MMU
+down before jm_fini() destroys the workqueue: the MMU IRQ thread
+queues a reset from wait_ready() when AS_ACTIVE is stuck.
 
 Fixes: f3ba91228e8e ("drm/panfrost: Add initial panfrost driver")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 6 +++---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 2 +-
- 2 files changed, 4 insertions(+), 4 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_device.c  | 8 +++++++-
+ drivers/gpu/drm/panfrost/panfrost_job.c     | 6 +++---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c     | 2 +-
+ 3 files changed, 11 insertions(+), 5 deletions(-)
 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
+index 6318d5f..42ae936
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -283,7 +283,13 @@ int panfrost_device_init(struct panfrost_device *pfdev)
+ out_perfcnt:
+ 	panfrost_perfcnt_fini(pfdev);
+ out_job:
++	/*
++	 * jm_fini destroys the reset workqueue, and the MMU IRQ thread
++	 * can queue a reset. Stop the MMU IRQ first.
++	 */
++	panfrost_mmu_fini(pfdev);
+ 	panfrost_jm_fini(pfdev);
++	goto out_gpu;
+ out_mmu:
+ 	panfrost_mmu_fini(pfdev);
+ out_gpu:
+@@ -305,8 +311,8 @@ void panfrost_device_fini(struct panfrost_device *pfdev)
+ {
+ 	panfrost_gem_fini(pfdev);
+ 	panfrost_perfcnt_fini(pfdev);
+-	panfrost_jm_fini(pfdev);
+ 	panfrost_mmu_fini(pfdev);
++	panfrost_jm_fini(pfdev);
+ 	panfrost_gpu_fini(pfdev);
+ 	panfrost_devfreq_fini(pfdev);
+ 	panfrost_regulator_fini(pfdev);
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
 index 6171f2b..4fa8569 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
