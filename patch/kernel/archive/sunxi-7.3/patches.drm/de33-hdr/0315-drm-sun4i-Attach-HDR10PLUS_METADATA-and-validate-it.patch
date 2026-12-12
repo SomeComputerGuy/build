@@ -22,16 +22,35 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #include <drm/drm_bridge_connector.h>
  #include <drm/drm_edid.h>
  #include <drm/drm_managed.h>
-@@ -63,6 +64,24 @@
+@@ -63,6 +64,43 @@
  		drm_atomic_get_old_connector_state(conn_state->state,
  						   conn_state->connector);
  
 +	if (conn_state->hdr10plus_metadata) {
-+		int ret = drm_connector_hdr10plus_metadata_check(conn_state->connector,
-+								 conn_state);
++		struct hdmi_vendor_infoframe frame;
++		int ret;
 +
++		ret = drm_connector_hdr10plus_metadata_check(conn_state->connector,
++							     conn_state);
 +		if (ret)
 +			return ret;
++
++		/*
++		 * dw-hdmi has a single vendor specific InfoFrame slot. A
++		 * mode that needs it for HDMI VIC or 3D signalling, or
++		 * game content on an ALLM sink, must not also carry
++		 * HDR10+ dynamic metadata.
++		 */
++		ret = drm_hdmi_vendor_infoframe_from_display_mode(&frame,
++								  conn_state->connector,
++								  &crtc_state->adjusted_mode);
++		if (!ret && (frame.vic ||
++			     frame.s3d_struct != HDMI_3D_STRUCTURE_INVALID))
++			return -EINVAL;
++
++		if (conn_state->content_type == DRM_MODE_CONTENT_TYPE_GAME &&
++		    conn_state->connector->display_info.hdmi.allm)
++			return -EINVAL;
 +	}
 +
 +	/*
