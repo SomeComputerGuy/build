@@ -401,13 +401,16 @@ prepare_board() {
 					grep -q "$_sun50i_eth" /proc/interrupts && break
 					sleep 1
 				done
-				echo 8 > /proc/irq/$(awk -F":" "/${_sun50i_eth}/ {print \$1}" < /proc/interrupts | sed 's/\ //g' | head -n1)/smp_affinity
-				echo 7 > /sys/class/net/${_sun50i_eth}/queues/rx-0/rps_cpus
-				echo 32768 > /proc/sys/net/core/rps_sock_flow_entries
-				echo 32768 > /sys/class/net/${_sun50i_eth}/queues/rx-0/rps_flow_cnt
+				_sun50i_irq=$(awk -F":" "/${_sun50i_eth}/ {print \$1}" < /proc/interrupts | sed 's/\ //g' | head -n1)
+				if [[ -n $_sun50i_irq ]]; then
+					echo 8 > /proc/irq/${_sun50i_irq}/smp_affinity
+					echo 7 > /sys/class/net/${_sun50i_eth}/queues/rx-0/rps_cpus
+					echo 32768 > /proc/sys/net/core/rps_sock_flow_entries
+					echo 32768 > /sys/class/net/${_sun50i_eth}/queues/rx-0/rps_flow_cnt
+				fi
 			fi
 			# OrangePi win GMAC is very unstable on gigabit. Limit it down to 100Mb solve problems
-			[[ $BOARD == orangepiwin && $BRANCH == default && -n $_sun50i_eth ]] && ethtool -s ${_sun50i_eth} speed 100 duplex full
+			[[ $BOARD == orangepiwin && $BRANCH == current && -n $_sun50i_eth ]] && ethtool -s ${_sun50i_eth} speed 100 duplex full
 			;;
 	esac
 } # prepare_board
