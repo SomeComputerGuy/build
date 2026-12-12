@@ -99,16 +99,18 @@ diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tc
 index b3ddbd6..2815eb3 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
-@@ -822,10 +822,11 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
+@@ -822,10 +822,13 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
  	 *
  	 * To work around this, we will always use vtotal, and
  	 * multiply by two only if we're not in interlace.
-+	 * crtc_vtotal covers both views of a frame-packed mode.
++	 * crtc_vtotal covers both views of a frame-packed mode only.
  	 */
  	vtotal = mode->vtotal;
  	if (!(mode->flags & DRM_MODE_FLAG_INTERLACE))
 -		vtotal = vtotal * 2;
-+		vtotal = mode->crtc_vtotal * 2;
++		vtotal = ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
++			  DRM_MODE_FLAG_3D_FRAME_PACKING) ?
++			 mode->crtc_vtotal * 2 : vtotal * 2;
  
  	/* Set vertical display timings */
  	regmap_write(tcon->regs, SUN4I_TCON1_BASIC4_REG,
