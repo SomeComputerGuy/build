@@ -5,11 +5,10 @@ Subject: iommu/sun50i: Batch page-table cache flushes into the sync calls
 
 Page flips at 3840x2160@60 run at 36.9 flips/s instead of 60 on
 H616: the driver maps one PTE per .map_pages call, so importing a
-31.6 MiB (3840x2160 XRGB) framebuffer took one 4-byte dma_sync per
-4 KiB page (~8100, and again on unmap), a median ~10 ms per
-import+drop cycle, so half the flips missed their vblank. With
-this change the same test runs at 60.0 flips/s with no missed
-vblanks.
+31.6 MiB (3840x2160 XRGB) framebuffer takes one 4-byte dma_sync per
+4 KiB page (~8100, and again on unmap), and more than a third of
+the flips miss their vblank. With this change the same test runs
+at 60.0 flips/s with no missed vblanks.
 
 Only write the entries in .map_pages/.unmap_pages and clean the
 covered entries in .iotlb_sync_map (after a map) and .iotlb_sync
@@ -18,11 +17,12 @@ used. With a flush queue the core defers unmaps to
 .flush_iotlb_all without a range, so clean every page table there
 instead. New page tables are still flushed when installed.
 
-Tested on H616: 3840x2160@60 flips 36.9/s -> 60.0/s (3601 flips,
-0 missed).
-
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+Tested on an Orange Pi Zero2 (H616): 3840x2160@60 page flips
+36.9/s -> 60.0/s, 3601 flips, 0 missed.
+This patch was developed with the help of an AI assistant (Claude);
+I have reviewed and tested it.
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
 @@ -336,6 +336,45 @@
@@ -71,20 +71,16 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -431,6 +470,12 @@
+@@ -431,6 +470,8 @@
  	if (!iommu)
  		return;
  
-+	/*
-+	 * Unmaps queued by the flush queue have no range here.
-+	 */
-+	if (domain->type == IOMMU_DOMAIN_DMA_FQ)
-+		sun50i_iommu_sync_pt_range(sun50i_domain, 0, (size_t)-1);
++	sun50i_iommu_sync_pt_range(sun50i_domain, 0, (size_t)-1);
 +
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_flush_all_tlb(iommu);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -443,6 +488,7 @@
+@@ -443,6 +484,7 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -92,17 +88,23 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,6 +499,10 @@
+@@ -453,7 +495,15 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
+-	sun50i_iommu_flush_iotlb_all(domain);
 +	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
++	struct sun50i_iommu *iommu = sun50i_domain->iommu;
++	unsigned long flags;
 +
 +	sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
 +				   gather->end - gather->start + 1);
- 	sun50i_iommu_flush_iotlb_all(domain);
++	spin_lock_irqsave(&iommu->iommu_lock, flags);
++	sun50i_iommu_flush_all_tlb(iommu);
++	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
+ static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
 @@ -672,7 +722,6 @@
  		paddr += SPAGE_SIZE;
  	}
@@ -111,11 +113,12 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	*mapped = size;
  
  out:
-@@ -701,7 +750,6 @@
+@@ -701,7 +750,7 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
 -	sun50i_table_flush(sun50i_domain, pte_addr, pages);
++	iommu_iotlb_gather_add_range(gather, iova, size);
  
  	return size;
  }
