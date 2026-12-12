@@ -56,7 +56,7 @@ index 09b789640646..3662eb29994d 100644
  	}
  
  	return 0;
-@@ -116,12 +136,14 @@ static const struct cedrus_control cedrus_controls[] = {
+@@ -346,12 +346,14 @@
  	{
  		.cfg = {
  			.id	= V4L2_CID_STATELESS_MPEG2_SEQUENCE,
@@ -71,6 +71,7 @@ index 09b789640646..3662eb29994d 100644
  		},
  		.capabilities	= CEDRUS_CAPABILITY_MPEG2_DEC,
  	},
+
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
 index 9f8b0555b7dc..6657d6060c39 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
@@ -84,17 +85,16 @@ index 9f8b0555b7dc..6657d6060c39 100644
  			V4L2_CID_STATELESS_MPEG2_SEQUENCE);
  		run.mpeg2.picture = cedrus_find_control_data(ctx,
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-index fd221154a0c9..ac7f807edd89 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
-@@ -49,6 +49,7 @@ int cedrus_engine_enable(struct cedrus_ctx *ctx)
- 
+@@ -50,6 +50,7 @@
  	switch (ctx->src_fmt.pixelformat) {
+ 	/* MPEG2 and JPEG both use the same decoding mode bit. */
  	case V4L2_PIX_FMT_MPEG2_SLICE:
 +	case V4L2_PIX_FMT_MPEG1_SLICE:
- 		reg |= VE_MODE_DEC_MPEG;
- 		break;
- 
+ 	case V4L2_PIX_FMT_JPEG:
+ 	case V4L2_PIX_FMT_MPEG4_SLICE:
+ 	case V4L2_PIX_FMT_H263_SLICE:
 diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c b/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
 index 9bd7f3ded83a..17a305730fbf 100644
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_mpeg2.c
