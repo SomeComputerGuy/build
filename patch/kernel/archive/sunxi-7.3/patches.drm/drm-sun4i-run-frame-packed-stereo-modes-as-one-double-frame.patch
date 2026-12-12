@@ -1,0 +1,166 @@
+From cebfdddc2133f7d7e5b0a0b411f222f24a045a3f Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 13 Nov 2026 19:22:21 +0000
+Subject: [PATCH] drm/sun4i: Run frame-packed stereo modes as one double frame
+
+HDMI 3D frame packing sends the left view, the active space and the
+right view as one progressive frame of twice the lines at twice the
+clock. The DRM core describes it with CRTC_STEREO_DOUBLE timings and a
+framebuffer of drm_mode_get_hv_timing() size, but nothing here applied
+them: TCON, mixer, backend and the VI scaler were set up for one view
+only.
+
+Apply CRTC_STEREO_DOUBLE to the adjusted mode of stereo modes, program
+the TCON vertical total from crtc_vtotal, and size the mixer, the
+backend and the VI scaler line budget from drm_mode_get_hv_timing().
+Reject modes whose frame does not fit the 12-bit TCON size fields (4K
+frame packing needs 4410 lines).
+
+Same layout as the vendor driver: TCON TV source and output height
+2 * vdisplay + vblank, vertical total doubled. The vendor fills the
+active space in the TCON (TV_FILL_*); here it comes from the
+framebuffer, as the DRM uAPI defines it.
+
+[aiyengar: sun50i_wb.c hunk dropped: this tree has no writeback driver,
+and no mixer formatter call to size either]
+
+Assisted-by: LLM
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_backend.c  |  7 ++++---
+ drivers/gpu/drm/sun4i/sun4i_crtc.c     | 21 +++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_tcon.c     |  3 ++-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c    |  7 ++++---
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  4 +++-
+ 5 files changed, 34 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_backend.c b/drivers/gpu/drm/sun4i/sun4i_backend.c
+index ac67e11..9a96b13 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_backend.c
++++ b/drivers/gpu/drm/sun4i/sun4i_backend.c
+@@ -666,12 +666,13 @@ static void sun4i_backend_mode_set(struct sunxi_engine *engine,
+ 				   const struct drm_display_mode *mode)
+ {
+ 	bool interlaced = !!(mode->flags & DRM_MODE_FLAG_INTERLACE);
++	int w, h;
+ 
+-	DRM_DEBUG_DRIVER("Updating global size W: %u H: %u\n",
+-			 mode->hdisplay, mode->vdisplay);
++	drm_mode_get_hv_timing(mode, &w, &h);
++	DRM_DEBUG_DRIVER("Updating global size W: %u H: %u\n", w, h);
+ 
+ 	regmap_write(engine->regs, SUN4I_BACKEND_DISSIZE_REG,
+-		     SUN4I_BACKEND_DISSIZE(mode->hdisplay, mode->vdisplay));
++		     SUN4I_BACKEND_DISSIZE(w, h));
+ 
+ 	regmap_update_bits(engine->regs, SUN4I_BACKEND_MODCTL_REG,
+ 			   SUN4I_BACKEND_MODCTL_ITLMOD_EN,
+diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+index a725967..ba9588b 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -54,6 +54,11 @@ static int sun4i_crtc_atomic_check(struct drm_crtc *crtc,
+ 	struct sunxi_engine *engine = scrtc->engine;
+ 	int ret = 0;
+ 
++	/* Frame packing: TCON and engine run both views as one frame. */
++	if (drm_mode_is_stereo(&crtc_state->adjusted_mode))
++		drm_mode_set_crtcinfo(&crtc_state->adjusted_mode,
++				      CRTC_INTERLACE_HALVE_V | CRTC_STEREO_DOUBLE);
++
+ 	if (engine && engine->ops && engine->ops->atomic_check)
+ 		ret = engine->ops->atomic_check(engine, crtc_state);
+ 
+@@ -163,7 +168,23 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+ 	sunxi_engine_mode_set(scrtc->engine, mode);
+ }
+ 
++static enum drm_mode_status
++sun4i_crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *mode)
++{
++	int w, h;
++
++	/* TCON source and output size fields are 12 bits wide */
++	drm_mode_get_hv_timing(mode, &w, &h);
++	if (w > 4096)
++		return MODE_BAD_HVALUE;
++	if (h > 4096)
++		return MODE_BAD_VVALUE;
++
++	return MODE_OK;
++}
++
+ static const struct drm_crtc_helper_funcs sun4i_crtc_helper_funcs = {
++	.mode_valid	= sun4i_crtc_mode_valid,
+ 	.atomic_check	= sun4i_crtc_atomic_check,
+ 	.atomic_begin	= sun4i_crtc_atomic_begin,
+ 	.atomic_flush	= sun4i_crtc_atomic_flush,
+diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+index b3ddbd6..2815eb3 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -822,10 +822,11 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
+ 	 *
+ 	 * To work around this, we will always use vtotal, and
+ 	 * multiply by two only if we're not in interlace.
++	 * crtc_vtotal covers both views of a frame-packed mode.
+ 	 */
+ 	vtotal = mode->vtotal;
+ 	if (!(mode->flags & DRM_MODE_FLAG_INTERLACE))
+-		vtotal = vtotal * 2;
++		vtotal = mode->crtc_vtotal * 2;
+ 
+ 	/* Set vertical display timings */
+ 	regmap_write(tcon->regs, SUN4I_TCON1_BASIC4_REG,
+diff --git a/drivers/gpu/drm/sun4i/sun8i_mixer.c b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+index bfe6b46..2c3d90c 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -446,6 +446,7 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
+ 	u32 bld_base, size, val;
+ 	bool interlaced;
++	int w, h;
+ 
+ 	/* v35x DE: top control via MMIO, datapath sizes staged into the RCQ */
+ 	if (mixer->cfg->uses_rcq) {
+@@ -455,10 +456,10 @@ static void sun8i_mixer_mode_set(struct sunxi_engine *engine,
+ 
+ 	bld_base = sun8i_blender_base(mixer);
+ 	interlaced = !!(mode->flags & DRM_MODE_FLAG_INTERLACE);
+-	size = SUN8I_MIXER_SIZE(mode->hdisplay, mode->vdisplay);
++	drm_mode_get_hv_timing(mode, &w, &h);
++	size = SUN8I_MIXER_SIZE(w, h);
+ 
+-	DRM_DEBUG_DRIVER("Updating global size W: %u H: %u\n",
+-			 mode->hdisplay, mode->vdisplay);
++	DRM_DEBUG_DRIVER("Updating global size W: %u H: %u\n", w, h);
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
+ 		regmap_write(mixer->top_regs, SUN50I_MIXER_GLOBAL_SIZE, size);
+diff --git a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+index cf9a8bf..88b0ee0 100644
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -133,15 +133,17 @@ static void sun8i_vi_layer_update_coord(struct sun8i_layer *layer,
+ 		struct drm_display_mode *mode;
+ 		u32 hscale, vscale, fps;
+ 		u64 ability;
++		int lines, unused;
+ 
+ 		DRM_DEBUG_DRIVER("HW scaling is enabled\n");
+ 
+ 		mode = &plane->state->crtc->state->mode;
+ 		fps = (mode->clock * 1000) / (mode->vtotal * mode->htotal);
++		drm_mode_get_hv_timing(mode, &unused, &lines);
+ 		ability = clk_get_rate(mixer->mod_clk);
+ 		/* BSP algorithm assumes 80% efficiency of VI scaler unit */
+ 		ability *= 80;
+-		do_div(ability, mode->vdisplay * fps * max(src_w, dst_w));
++		do_div(ability, lines * fps * max(src_w, dst_w));
+ 
+ 		required = src_h * 100 / dst_h;
+ 
+-- 
+2.55.0
+
