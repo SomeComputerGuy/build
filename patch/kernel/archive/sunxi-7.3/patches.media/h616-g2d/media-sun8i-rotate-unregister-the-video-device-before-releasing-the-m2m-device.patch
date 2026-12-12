@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sat, 12 Dec 2026 09:30:16 +0000
+Date: Sat, 12 Dec 2026 19:47:51 +0000
 Subject: media: sun8i-rotate: unregister the video device before releasing the m2m device
 
 rotate_remove() calls v4l2_m2m_release() before
@@ -10,30 +10,61 @@ handler using freed memory. Unregister first, and free dev in
 the video device release callback instead. Free the IRQ there
 too: devm would release it after the callback frees dev. Give
 base, clocks and reset the same lifetime and release them in
-the callback after free_irq(); move pm_runtime_force_suspend()
-there too, before freeing dev, since remove() must not use dev
-after unregistering. Init the m2m device before registering
-the video device, so an early open cannot get a NULL m2m_dev.
+the callback after free_irq(). A runtime PM callback cannot
+run there: the driver is already detached, so turn the
+hardware off directly in the callback, gated by a powered
+flag set in runtime_resume and shared with runtime_suspend.
+Init the m2m device before registering the video device, so
+an early open cannot get a NULL m2m_dev. That init-order move
+overlaps Yuanfu Xie's acked probe-order patch; rebase on it
+and drop the move here when it lands.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+ .../sunxi/sun8i-rotate/sun8i-rotate.h         |   4 +
+ .../sunxi/sun8i-rotate/sun8i_rotate.c         | 156 ++++++++++++------
+ 2 files changed, 112 insertions(+), 48 deletions(-)
+
+diff --git a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
+index 2565279..a0160b3 100644
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
-@@ -157,6 +157,8 @@
+@@ -157,6 +157,10 @@ struct rotate_dev {
  
  	struct reset_control	*rstc;
  
 +	int			irq;
 +
++	bool			powered;
++
  	struct delayed_work	watchdog_work;
  };
  
+diff --git a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+index 639acb9..92da58a 100644
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
-@@ -802,13 +802,41 @@
+@@ -802,13 +802,58 @@ static const struct v4l2_file_operations rotate_fops = {
  	.mmap		= v4l2_m2m_fop_mmap,
  };
  
++static void rotate_power_off(struct rotate_dev *dev)
++{
++	if (!dev->powered)
++		return;
++
++	dev->powered = false;
++	if (dev->top) {
++		writel(0, dev->top + ROTATE_G2D_TOP_AHB_RESET);
++		writel(0, dev->top + ROTATE_G2D_TOP_HCLK_GATE);
++		writel(0, dev->top + ROTATE_G2D_TOP_SCLK_GATE);
++	}
++	reset_control_assert(dev->rstc);
++	clk_disable_unprepare(dev->mbus_clk);
++	clk_disable_unprepare(dev->mod_clk);
++	clk_disable_unprepare(dev->bus_clk);
++}
++
 +static void rotate_release_resources(struct rotate_dev *dev)
 +{
 +	reset_control_put(dev->rstc);
@@ -57,7 +88,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +		free_irq(dev->irq, dev);
 +	v4l2_device_unregister(&dev->v4l2_dev);
 +	v4l2_m2m_release(dev->m2m_dev);
-+	pm_runtime_force_suspend(dev->dev);
++	rotate_power_off(dev);
 +	rotate_release_resources(dev);
 +	kfree(dev);
 +}
@@ -73,7 +104,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	.device_caps	= V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING,
  };
  
-@@ -820,67 +848,87 @@
+@@ -820,67 +865,87 @@ static int rotate_probe(struct platform_device *pdev)
  {
  	struct rotate_dev *dev;
  	struct video_device *vfd;
@@ -180,7 +211,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	}
  
  	mutex_init(&dev->dev_mutex);
-@@ -889,7 +937,7 @@
+@@ -889,7 +954,7 @@ static int rotate_probe(struct platform_device *pdev)
  	if (ret) {
  		dev_err(dev->dev, "Failed to register V4L2 device\n");
  
@@ -189,7 +220,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	}
  
  	vfd = &dev->vfd;
-@@ -900,35 +948,42 @@
+@@ -900,35 +965,42 @@ static int rotate_probe(struct platform_device *pdev)
  		 rotate_video_device.name);
  	video_set_drvdata(vfd, dev);
  
@@ -244,7 +275,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  	return ret;
  }
-@@ -938,11 +993,7 @@
+@@ -938,11 +1010,7 @@ static void rotate_remove(struct platform_device *pdev)
  	struct rotate_dev *dev = platform_get_drvdata(pdev);
  
  	cancel_delayed_work_sync(&dev->watchdog_work);
@@ -256,3 +287,34 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int rotate_runtime_resume(struct device *device)
+@@ -980,6 +1048,8 @@ static int rotate_runtime_resume(struct device *device)
+ 
+ 	rotate_g2d_top_enable(dev);
+ 
++	dev->powered = true;
++
+ 	return 0;
+ 
+ err_mbus_clk:
+@@ -996,17 +1066,7 @@ static int rotate_runtime_suspend(struct device *device)
+ {
+ 	struct rotate_dev *dev = dev_get_drvdata(device);
+ 
+-	if (dev->top) {
+-		writel(0, dev->top + ROTATE_G2D_TOP_AHB_RESET);
+-		writel(0, dev->top + ROTATE_G2D_TOP_HCLK_GATE);
+-		writel(0, dev->top + ROTATE_G2D_TOP_SCLK_GATE);
+-	}
+-
+-	reset_control_assert(dev->rstc);
+-
+-	clk_disable_unprepare(dev->mbus_clk);
+-	clk_disable_unprepare(dev->mod_clk);
+-	clk_disable_unprepare(dev->bus_clk);
++	rotate_power_off(dev);
+ 
+ 	return 0;
+ }
+-- 
+2.55.0
+
