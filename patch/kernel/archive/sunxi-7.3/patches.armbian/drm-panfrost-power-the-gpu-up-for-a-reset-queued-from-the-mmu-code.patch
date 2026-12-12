@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Tue, 10 Nov 2026 08:29:22 +0000
+Subject: [PATCH] drm/panfrost: Power the GPU up for a reset queued from the MMU code
+
+panfrost_reset_work() calls panfrost_reset() without a runtime PM
+reference, and the MMU code that queues it drops its own right after,
+so the reset can access the registers of a suspended GPU. Take a
+reference in the work. A GPU that cannot be resumed is reset by
+its next runtime resume, so clear reset.pending there. Not reproduced.
+
+Fixes: f9ab9c66f080 ("drm/panfrost: Reset the GPU when the AS_ACTIVE bit is stuck")
+Cc: stable@vger.kernel.org
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-206548@kernel.org/
+Closes: https://lore.kernel.org/all/sashiko-outbox-212557@kernel.org/
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+v4: clear reset.pending in runtime resume (Sashiko 212557); system
+sleep is left to patch 1.
+---
+ drivers/gpu/drm/panfrost/panfrost_device.c | 2 ++
+ drivers/gpu/drm/panfrost/panfrost_job.c | 13 +++++++++++++
+ 2 files changed, 15 insertions(+), 0 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
+index 6318d5f..0e70cb2 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -454,6 +454,8 @@ static int panfrost_device_runtime_resume(struct device *dev)
+ 			goto err_bus_ace_clk;
+ 	}
+ 
++	/* This reset also does any reset still pending. */
++	atomic_set(&pfdev->reset.pending, 0);
+ 	panfrost_device_reset(pfdev, true);
+ 	panfrost_devfreq_resume(pfdev);
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 774060d..1de07cf 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -806,9 +806,22 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
+ static void panfrost_reset_work(struct work_struct *work)
+ {
+ 	struct panfrost_device *pfdev;
++	int ret;
+ 
+ 	pfdev = container_of(work, struct panfrost_device, reset.work);
++
++	/* The GPU may have been runtime suspended since the work was queued.
++	 * If it cannot be resumed, no job is on it, and the next runtime
++	 * resume resets it.
++	 */
++	ret = pm_runtime_resume_and_get(pfdev->base.dev);
++	if (ret) {
++		dev_err(pfdev->base.dev, "reset: failed to resume the GPU: %d\n", ret);
++		return;
++	}
++
+ 	panfrost_reset(pfdev, NULL);
++	pm_runtime_put_autosuspend(pfdev->base.dev);
+ }
+ 
+ static const struct drm_sched_backend_ops panfrost_sched_ops = {
+-- 
+Armbian
