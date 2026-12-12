@@ -28,7 +28,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 + * The connector check requires the sink to support the application
 + * version used, an HDR_OUTPUT_METADATA blob with ST2084 EOTF and 10
 + * bits per channel or more. The targeted luminance is limited to
-+ * 992 cd/m2 and the reserved bytes must be zero.
++ * 1007 cd/m2 and the reserved bytes must be zero.
 + *
 + * Values are coded as in ST 2094-40, except the targeted luminance
 + * which is in cd/m2:
@@ -306,7 +306,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 + * and the field ranges of &struct hdr10plus_metadata. A missing blob
 + * is valid. A present blob requires an HDR_OUTPUT_METADATA blob with
 + * ST2084 EOTF and 10 bits per channel or more, an application version
-+ * not above the sink version, targeted luminance at most 992 cd/m2
++ * not above the sink version, targeted luminance at most 1007 cd/m2
 + * and zero reserved bytes.
 + *
 + * Return: 0 on success or a negative error code on failure.
@@ -332,7 +332,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	    connector->display_info.hdmi.hdr10plus_app_version)
 +		return -EINVAL;
 +
-+	if (metadata->targeted_system_display_maximum_luminance > 992)
++	if (metadata->targeted_system_display_maximum_luminance > 1007)
 +		return -EINVAL;
 +
 +	for (i = 0; i < ARRAY_SIZE(metadata->reserved); i++) {
