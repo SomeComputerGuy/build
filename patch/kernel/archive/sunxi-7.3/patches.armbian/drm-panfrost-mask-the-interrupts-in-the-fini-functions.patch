@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 09:27:24 +0000
+Subject: [PATCH] drm/panfrost: Mask the interrupts in the fini functions
+
+panfrost_jm_fini() and panfrost_mmu_fini() masked the interrupts with a
+bare write: a running IRQ thread could unmask again, and interrupts
+were handled after drm_sched_fini(). disable_work_sync() also came
+after the fini loop, so a reset already running could restart
+schedulers being torn down.
+
+Suspend the IRQs here, and stop the reset work first.
+
+Fixes: f3ba91228e8e ("drm/panfrost: Add initial panfrost driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_job.c | 6 +++---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 6171f2b..4fa8569 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -984,13 +984,13 @@ void panfrost_jm_fini(struct panfrost_device *pfdev)
+ 	struct panfrost_job_slot *js = pfdev->js;
+ 	int j;
+ 
+-	job_write(pfdev, JOB_INT_MASK, 0);
++	panfrost_jm_suspend_irq(pfdev);
++
++	cancel_work_sync(&pfdev->reset.work);
+ 
+ 	for (j = 0; j < NUM_JOB_SLOTS; j++) {
+ 		drm_sched_fini(&js->queue[j].sched);
+ 	}
+-
+-	cancel_work_sync(&pfdev->reset.work);
+ 	destroy_workqueue(pfdev->reset.wq);
+ }
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 5120797..03ee078 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -1059,7 +1059,7 @@ int panfrost_mmu_init(struct panfrost_device *pfdev)
+ 
+ void panfrost_mmu_fini(struct panfrost_device *pfdev)
+ {
+-	mmu_write(pfdev, MMU_INT_MASK, 0);
++	panfrost_mmu_suspend_irq(pfdev);
+ }
+ 
+ void panfrost_mmu_suspend_irq(struct panfrost_device *pfdev)
+-- 
+Armbian

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 11 Dec 2026 09:27:28 +0000
+Subject: [PATCH] drm/panfrost: Hold the reservation lock across the sg walk in panfrost_mmu_map()
+
+drm_gem_shmem_get_pages_sgt() drops the reservation lock before
+returning, but panfrost_mmu_map() then walks the sg table unlocked.
+The shrinker purge, which takes the reservation and mappings locks
+with trylock, frees the sg table under the walk; a mapping added
+after the purge also keeps PTEs to freed pages.
+
+Hold the reservation lock, then mappings.lock as
+panfrost_ioctl_madvise() does, across the map and the list add, and
+refuse a purged BO (madv != PANFROST_MADV_WILLNEED) instead of
+warning. Not reproduced: it needs a purge racing a second open.
+
+Fixes: bdefca2d8dc0 ("drm/panfrost: Add the panfrost_gem_mapping concept")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_gem.c | 15 ++++++++++++---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 2 +-
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gem.c b/drivers/gpu/drm/panfrost/panfrost_gem.c
+index 23d955d..0fa8f36 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gem.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gem.c
+@@ -220,16 +220,25 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
+ 	if (ret)
+ 		goto err;
+ 
++	dma_resv_lock(obj->resv, NULL);
++	mutex_lock(&bo->mappings.lock);
++
++	if (bo->base.madv != PANFROST_MADV_WILLNEED) {
++		ret = -EINVAL;
++		goto unlock;
++	}
++
+ 	if (!bo->is_heap) {
+ 		ret = panfrost_mmu_map(mapping);
+ 		if (ret)
+-			goto err;
++			goto unlock;
+ 	}
+ 
+-	mutex_lock(&bo->mappings.lock);
+-	WARN_ON(bo->base.madv != PANFROST_MADV_WILLNEED);
+ 	list_add_tail(&mapping->node, &bo->mappings.list);
++
++unlock:
+ 	mutex_unlock(&bo->mappings.lock);
++	dma_resv_unlock(obj->resv);
+ 
+ err:
+ 	if (ret)
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 5120797..7994933 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -486,7 +486,7 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
+ 	if (bo->noexec)
+ 		prot |= IOMMU_NOEXEC;
+ 
+-	sgt = drm_gem_shmem_get_pages_sgt(shmem);
++	sgt = drm_gem_shmem_get_pages_sgt_locked(shmem);
+ 	if (IS_ERR(sgt))
+ 		return PTR_ERR(sgt);
+ 
+-- 
+Armbian
