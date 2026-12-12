@@ -1,31 +1,31 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 11 Dec 2026 08:13:00 +0000
-Subject: iommu: sun50i: batch page-table cache flushes into the sync calls
+Date: Sat, 12 Dec 2026 02:24:06 +0000
+Subject: iommu/sun50i: Batch page-table cache flushes into the sync calls
 
-A 3840x2160 framebuffer import (33 MiB) from a fragmented dma-heap
-buffer reaches .map_pages as ~1500 small contiguous runs, and the
-driver dma_syncs the page-table entries after every run. The same
-happens per run on unmap. Measured on H616 (z2-j592, c187): one
-page-flip import+drop cycle takes a median ~10 ms, so about half the
-flips at 3840x2160@60 are submitted after the vblank they were meant
-for and land a frame late (2217 flips in 60 s instead of ~3600).
+Page flips at 3840x2160@60 run at 36.9 flips/s instead of 60 on
+H616: the driver maps one PTE per .map_pages call, so importing a
+31.6 MiB (3840x2160 XRGB) framebuffer took one 4-byte dma_sync per
+4 KiB page (~8100, and again on unmap), a median ~10 ms per
+import+drop cycle, so half the flips missed their vblank. With
+this change the same test runs at 60.0 flips/s with no missed
+vblanks.
 
-Only write the entries in .map_pages/.unmap_pages and clean them in
-one pass over the affected directory entries from .iotlb_sync_map
-(after a map_sg) and .iotlb_sync (after an unmap_sg), which the core
-calls before the mapping can be used. With a flush queue the core
-defers unmaps to .flush_iotlb_all without a range, so clean every
-page table there instead. New page tables are still flushed when
-installed in sun50i_dte_get_page_table().
+Only write the entries in .map_pages/.unmap_pages and clean the
+covered entries in .iotlb_sync_map (after a map) and .iotlb_sync
+(after an unmap), which the core calls before the mapping can be
+used. With a flush queue the core defers unmaps to
+.flush_iotlb_all without a range, so clean every page table there
+instead. New page tables are still flushed when installed.
+
+Tested on H616: 3840x2160@60 flips 36.9/s -> 60.0/s (3601 flips,
+0 missed).
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
-index bc72baa..b6c8496 100644
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -336,6 +336,37 @@ static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
+@@ -336,6 +336,50 @@ static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
  	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
  }
  
@@ -33,28 +33,41 @@ index bc72baa..b6c8496 100644
 + * Clean the page-table entries covering [iova, iova + size) to DRAM.
 + * map/unmap only write the entries; the core calls iotlb_sync_map after
 + * a map_sg and iotlb_sync after an unmap_sg, before any device can use
-+ * the range, so one pass here replaces a dma_sync per contiguous run
-+ * (thousands for a fragmented framebuffer).
++ * the range, so this replaces a dma_sync per 4 KiB page. Only the
++ * covered entries are cleaned in the first and last table.
 + */
 +static void sun50i_iommu_sync_pt_range(struct sun50i_iommu_domain *sun50i_domain,
 +				       unsigned long iova, size_t size)
 +{
 +	unsigned int first, last, idx;
++	u32 first_pte, last_pte;
 +
 +	if (!sun50i_domain->iommu || !size)
 +		return;
 +
 +	first = sun50i_iova_get_dte_index(iova);
 +	last = sun50i_iova_get_dte_index(iova + size - 1);
++	first_pte = sun50i_iova_get_pte_index(iova);
++	last_pte = sun50i_iova_get_pte_index(iova + size - 1);
 +	for (idx = first; idx <= last; idx++) {
 +		u32 dte = sun50i_domain->dt[idx];
++		u32 *pt;
 +		phys_addr_t pt_phys;
 +
 +		if (!sun50i_dte_is_pt_valid(dte))
 +			continue;
 +		pt_phys = sun50i_dte_get_pt_address(dte);
-+		sun50i_table_flush(sun50i_domain, phys_to_virt(pt_phys),
-+				   NUM_PT_ENTRIES);
++		pt = phys_to_virt(pt_phys);
++		if (first == last)
++			sun50i_table_flush(sun50i_domain, pt + first_pte,
++					   last_pte - first_pte + 1);
++		else if (idx == first)
++			sun50i_table_flush(sun50i_domain, pt + first_pte,
++					   NUM_PT_ENTRIES - first_pte);
++		else if (idx == last)
++			sun50i_table_flush(sun50i_domain, pt, last_pte + 1);
++		else
++			sun50i_table_flush(sun50i_domain, pt, NUM_PT_ENTRIES);
 +	}
 +	sun50i_table_flush(sun50i_domain, &sun50i_domain->dt[first],
 +			   last - first + 1);
@@ -63,7 +76,7 @@ index bc72baa..b6c8496 100644
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -431,6 +462,14 @@ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
+@@ -431,6 +475,14 @@ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
  	if (!iommu)
  		return;
  
@@ -78,7 +91,7 @@ index bc72baa..b6c8496 100644
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_flush_all_tlb(iommu);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -443,6 +482,7 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -443,6 +495,7 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -86,7 +99,7 @@ index bc72baa..b6c8496 100644
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,6 +493,11 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -453,6 +506,11 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -98,7 +111,7 @@ index bc72baa..b6c8496 100644
  	sun50i_iommu_flush_iotlb_all(domain);
  }
  
-@@ -672,7 +717,6 @@ static int sun50i_iommu_map(struct iommu_domain *domain, unsigned long iova,
+@@ -672,7 +730,6 @@ static int sun50i_iommu_map(struct iommu_domain *domain, unsigned long iova,
  		paddr += SPAGE_SIZE;
  	}
  
@@ -106,7 +119,7 @@ index bc72baa..b6c8496 100644
  	*mapped = size;
  
  out:
-@@ -701,7 +745,6 @@ static size_t sun50i_iommu_unmap(struct iommu_domain *domain, unsigned long iova
+@@ -701,7 +758,6 @@ static size_t sun50i_iommu_unmap(struct iommu_domain *domain, unsigned long iova
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
