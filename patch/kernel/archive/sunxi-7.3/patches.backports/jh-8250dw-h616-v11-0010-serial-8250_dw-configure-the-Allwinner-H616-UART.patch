@@ -1,4 +1,4 @@
-From 06c745b62ea81ec5dca7ef67dd4a6a5a886464b5 Mon Sep 17 00:00:00 2001
+From 5224718b906649e131ea12ea19b5f97781e2e56b Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
 Date: Thu, 10 Dec 2026 02:23:07 -0700
 Subject: [PATCH 10/11] serial: 8250_dw: configure the Allwinner H616 UART
@@ -35,11 +35,11 @@ Reviewed-by: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
 Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
 Tested-by: Kryštof Černý <cleverline1mc@gmail.com> # RK3328
 ---
- drivers/tty/serial/8250/8250_dw.c | 33 +++++++++++++++++++++++++++++++
- 1 file changed, 33 insertions(+)
+ drivers/tty/serial/8250/8250_dw.c | 34 +++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
 
 diff --git a/drivers/tty/serial/8250/8250_dw.c b/drivers/tty/serial/8250/8250_dw.c
-index 8a29697..56de1ff 100644
+index f14ffa8..b24eb95 100644
 --- a/drivers/tty/serial/8250/8250_dw.c
 +++ b/drivers/tty/serial/8250/8250_dw.c
 @@ -61,6 +61,7 @@
@@ -50,7 +50,7 @@ index 8a29697..56de1ff 100644
  	unsigned int quirks;
  	int (*setup)(struct uart_port *p);
  };
-@@ -647,6 +648,30 @@ static int dw8250_setup(struct uart_port *p)
+@@ -648,6 +649,31 @@ static int dw8250_setup(struct uart_port *p)
  	return dw8250_setup_dma(p);
  }
  
@@ -70,6 +70,7 @@ index 8a29697..56de1ff 100644
 +	if (ret)
 +		return ret;
 +
++	/* Use software RS485 with the Allwinner register layout */
 +	p->rs485_config = serial8250_em485_config;
 +	p->rs485_supported = serial8250_em485_supported;
 +	up->rs485_start_tx = serial8250_em485_start_tx;
@@ -81,7 +82,7 @@ index 8a29697..56de1ff 100644
  static int dw8250_probe(struct platform_device *pdev)
  {
  	struct uart_8250_port uart = {}, *up = &uart;
-@@ -874,6 +899,13 @@ static const struct dw8250_platform_data dw8250_dw_apb = {
+@@ -873,6 +899,13 @@ static const struct dw8250_platform_data dw8250_dw_apb = {
  	.usr_reg = DW_UART_USR,
  };
  
@@ -95,7 +96,7 @@ index 8a29697..56de1ff 100644
  static const struct dw8250_platform_data dw8250_octeon_3860_data = {
  	.usr_reg = OCTEON_UART_USR,
  	.quirks = DW_UART_QUIRK_OCTEON,
-@@ -920,6 +952,7 @@ static const struct dw8250_platform_data dw8250_ultrarisc_dp1000_data = {
+@@ -919,6 +952,7 @@ static const struct dw8250_platform_data dw8250_ultrarisc_dp1000_data = {
  
  static const struct of_device_id dw8250_of_match[] = {
  	{ .compatible = "snps,dw-apb-uart", .data = &dw8250_dw_apb },
