@@ -1,4 +1,4 @@
-From c7910788b4c06f784bd712f33984b68288513b76 Mon Sep 17 00:00:00 2001
+From 622e2e903b4d54a6df0b5ef6afb5d1238d139b20 Mon Sep 17 00:00:00 2001
 From: James Hilliard <james.hilliard1@gmail.com>
 Date: Thu, 10 Dec 2026 02:23:05 -0700
 Subject: [PATCH 08/11] serial: 8250_dw: derive RX trigger thresholds from the
@@ -32,15 +32,15 @@ FIFO Control Register. The existing default FCR encoding is unchanged.
 Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
 ---
  drivers/tty/serial/8250/8250_dw.c    | 12 ++--
- drivers/tty/serial/8250/8250_dwlib.c | 87 ++++++++++++++++++++++++++++
+ drivers/tty/serial/8250/8250_dwlib.c | 85 ++++++++++++++++++++++++++++
  drivers/tty/serial/8250/8250_dwlib.h |  2 +
- 3 files changed, 96 insertions(+), 5 deletions(-)
+ 3 files changed, 95 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/tty/serial/8250/8250_dw.c b/drivers/tty/serial/8250/8250_dw.c
-index 928736f..f14ffa8 100644
+index 535f775..8a29697 100644
 --- a/drivers/tty/serial/8250/8250_dw.c
 +++ b/drivers/tty/serial/8250/8250_dw.c
-@@ -792,15 +792,17 @@ static int dw8250_probe(struct platform_device *pdev)
+@@ -791,14 +791,18 @@ static int dw8250_probe(struct platform_device *pdev)
  	/* Use the BUSY-safe sequence for both integer and fractional divisors. */
  	p->set_divisor = dw8250_set_divisor;
  
@@ -54,20 +54,20 @@ index 928736f..f14ffa8 100644
 +	guard(pm_runtime_noresume)(dev);
  	pm_runtime_enable(dev);
  
--	return 0;
 +	data->data.line = serial8250_register_8250_port(up);
-+	if (data->data.line < 0)
++	if (data->data.line < 0) {
 +		pm_runtime_disable(dev);
++		return data->data.line;
++	}
 +
-+	return data->data.line;
+ 	return 0;
  }
  
- static void dw8250_remove(struct platform_device *pdev)
 diff --git a/drivers/tty/serial/8250/8250_dwlib.c b/drivers/tty/serial/8250/8250_dwlib.c
-index 60795ec..a0c1485 100644
+index 60795ec..cd1ebc9 100644
 --- a/drivers/tty/serial/8250/8250_dwlib.c
 +++ b/drivers/tty/serial/8250/8250_dwlib.c
-@@ -1,18 +1,27 @@
+@@ -1,18 +1,26 @@
  // SPDX-License-Identifier: GPL-2.0+
  /* Synopsys DesignWare 8250 library. */
  
@@ -87,7 +87,6 @@ index 60795ec..a0c1485 100644
  
  #include "8250_dwlib.h"
  
-+/* DesignWare FIFO-relative receive thresholds */
 +#define DW_UART_RXTRIG_QUARTER_DIV	4
 +#define DW_UART_RXTRIG_HALF_DIV		2
 +#define DW_UART_RXTRIG_FULL_MARGIN	2
@@ -95,7 +94,7 @@ index 60795ec..a0c1485 100644
  /*
   * divisor = div(I) + div(F)
   * "I" means integer, "F" means fractional
-@@ -208,11 +217,85 @@ static const struct serial_rs485 dw8250_rs485_supported = {
+@@ -208,11 +216,84 @@ static const struct serial_rs485 dw8250_rs485_supported = {
  		 SER_RS485_ADDR_DEST,
  };
  
@@ -154,7 +153,6 @@ index 60795ec..a0c1485 100644
 +{
 +	struct dw8250_port_data *pd = p->private_data;
 +
-+	/* Each FIFO-relative threshold must be positive and fit in the table */
 +	if (p->fifosize < DW_UART_RXTRIG_QUARTER_DIV ||
 +	    p->fifosize - DW_UART_RXTRIG_FULL_MARGIN > U16_MAX)
 +		return dev_err_probe(p->dev, -EINVAL,
@@ -181,7 +179,7 @@ index 60795ec..a0c1485 100644
  
  	pd->hw_rs485_support = dw8250_detect_rs485_hw(p);
  	if (pd->hw_rs485_support) {
-@@ -258,6 +341,10 @@ int dw8250_setup_port(struct uart_port *p)
+@@ -258,6 +339,10 @@ int dw8250_setup_port(struct uart_port *p)
  		p->flags |= UPF_FIXED_TYPE;
  		p->fifosize = DW_UART_CPR_FIFO_SIZE(reg);
  		up->capabilities = UART_CAP_FIFO | UART_CAP_NOTEMT;
