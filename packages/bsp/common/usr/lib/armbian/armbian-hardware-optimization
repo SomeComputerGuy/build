@@ -79,7 +79,6 @@ set_ethernet_irq_and_rps() {
 			_found=1
 		done
 	fi
-	[[ -n $_eth && -z $_found ]] && echo "armbian-hardware-optimization: no IRQ for ${_eth}, Ethernet IRQ affinity not set" >&2
 
 	_neweth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
 	[[ -n $_neweth ]] && _eth=${_neweth##*/}
@@ -108,6 +107,7 @@ set_ethernet_irq_and_rps() {
 				done
 				[[ -n $_found ]] && break
 			done
+			[[ -n $_eth && -z $_found ]] && echo "armbian-hardware-optimization: no IRQ for ${_eth}, Ethernet IRQ affinity not set" >&2
 		) &
 	fi
 
