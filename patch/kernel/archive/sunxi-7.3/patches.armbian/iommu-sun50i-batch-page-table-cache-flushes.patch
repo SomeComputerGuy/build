@@ -33,10 +33,9 @@ I have reviewed and tested it.
  1 file changed, 77 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
-index 1e157e6b3a42..1d4e0660bcac 100644
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -298,6 +298,45 @@ static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
+@@ -298,6 +298,45 @@
  	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
  }
  
@@ -79,34 +78,35 @@ index 1e157e6b3a42..1d4e0660bcac 100644
 +	}
 +}
 +
- static int sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
- 				 unsigned long iova)
+ static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
+ 				  unsigned long iova)
  {
-@@ -339,6 +378,7 @@ static int sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
- 				  unsigned long iova, size_t size)
+@@ -334,6 +373,8 @@
+ static void sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
+ 				   unsigned long iova, size_t size)
  {
- 	int ret;
 +	unsigned int idx;
- 
++
  	assert_spin_locked(&iommu->iommu_lock);
  
-@@ -351,11 +391,10 @@ static int sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
- 		ret = sun50i_iommu_zap_iova(iommu, iova + size) ?: ret;
- 		ret = sun50i_iommu_zap_iova(iommu, iova + size + SPAGE_SIZE) ?: ret;
+ 	iommu_write(iommu, IOMMU_AUTO_GATING_REG, 0);
+@@ -344,11 +385,10 @@
+ 		sun50i_iommu_zap_iova(iommu, iova + size);
+ 		sun50i_iommu_zap_iova(iommu, iova + size + SPAGE_SIZE);
  	}
--	ret = sun50i_iommu_zap_ptw_cache(iommu, iova) ?: ret;
--	ret = sun50i_iommu_zap_ptw_cache(iommu, iova + SZ_1M) ?: ret;
+-	sun50i_iommu_zap_ptw_cache(iommu, iova);
+-	sun50i_iommu_zap_ptw_cache(iommu, iova + SZ_1M);
 -	if (size > SZ_1M) {
--		ret = sun50i_iommu_zap_ptw_cache(iommu, iova + size) ?: ret;
--		ret = sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M) ?: ret;
+-		sun50i_iommu_zap_ptw_cache(iommu, iova + size);
+-		sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M);
 +	if (size) {
 +		for (idx = sun50i_iova_get_dte_index(iova);
 +		     idx <= sun50i_iova_get_dte_index(iova + size - 1); idx++)
-+			ret = sun50i_iommu_zap_ptw_cache(iommu, idx * SZ_1M) ?: ret;
++			sun50i_iommu_zap_ptw_cache(iommu, idx * SZ_1M);
  	}
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, IOMMU_AUTO_GATING_ENABLE);
-@@ -408,7 +447,9 @@ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
+@@ -399,7 +439,9 @@
  		return;
  
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
@@ -117,17 +117,17 @@ index 1e157e6b3a42..1d4e0660bcac 100644
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
-@@ -420,6 +461,9 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -410,6 +452,9 @@
+ 	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
- 	int ret;
  
 +	if (!iommu)
 +		return -ENODEV;
 +	sun50i_iommu_sync_pt_range(sun50i_domain, iova, size);
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
- 	ret = sun50i_iommu_zap_range(iommu, iova, size);
+ 	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -430,7 +474,24 @@ static int sun50i_iommu_iotlb_sync_map(struct iommu_domain *domain,
+@@ -420,7 +465,24 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -153,7 +153,7 @@ index 1e157e6b3a42..1d4e0660bcac 100644
  }
  
  static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
-@@ -638,7 +699,6 @@ static int sun50i_iommu_map(struct iommu_domain *domain, unsigned long iova,
+@@ -628,7 +690,6 @@
  	}
  
  	*pte_addr = sun50i_mk_pte(paddr, prot);
@@ -161,7 +161,7 @@ index 1e157e6b3a42..1d4e0660bcac 100644
  	*mapped = size;
  
  out:
-@@ -664,7 +724,15 @@ static size_t sun50i_iommu_unmap(struct iommu_domain *domain, unsigned long iova
+@@ -654,7 +715,15 @@
  		return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr));
@@ -178,6 +178,3 @@ index 1e157e6b3a42..1d4e0660bcac 100644
  
  	return SZ_4K;
  }
--- 
-2.55.0
-
