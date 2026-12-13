@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sun, 13 Dec 2026 21:41:18 +0000
+Date: Sun, 13 Dec 2026 22:49:21 +0000
 Subject: [PATCH] media: sun8i-di: fix use-after-free on unbind with the device
  open
 
@@ -21,6 +21,8 @@ dev_mutex so close() cannot free curr_ctx during the wait.
 Keep dev_mutex held across pm_runtime_force_suspend(), free_irq()
 and video_unregister_device() so an ioctl blocked on the lock cannot
 STREAMON on the suspended hardware before the device is unregistered.
+Pin the video device across the unlock, since with nothing open
+unregister runs the release callback synchronously and frees dev.
 
 On probe error, free the IRQ before releasing m2m_dev: the IRQ
 handler dereferences m2m_dev, and a video_register_device()
@@ -29,12 +31,12 @@ failure previously released it while the IRQ stayed registered.
 Fixes: a4260ea49547 ("media: sun4i: Add H3 deinterlace driver")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- .../media/platform/sunxi/sun8i-di/sun8i-di.c  | 101 ++++++++++++++++-------
- .../media/platform/sunxi/sun8i-di/sun8i-di.h  |   2 +
- 2 files changed, 72 insertions(+), 31 deletions(-)
+ drivers/media/platform/sunxi/sun8i-di/sun8i-di.c | 105 ++++++++++++++++-------
+ drivers/media/platform/sunxi/sun8i-di/sun8i-di.h |   2 +
+ 2 files changed, 76 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
-index 65bc426..4095ba7 100644
+index 65bc426..cad6190 100644
 --- a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 +++ b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 @@ -163,8 +163,8 @@ static void deinterlace_device_run(void *priv)
@@ -219,7 +221,7 @@ index 65bc426..4095ba7 100644
  
  	return ret;
  }
-@@ -905,11 +937,18 @@ static void deinterlace_remove(struct platform_device *pdev)
+@@ -905,11 +937,22 @@ static void deinterlace_remove(struct platform_device *pdev)
  {
  	struct deinterlace_dev *dev = platform_get_drvdata(pdev);
  
@@ -232,13 +234,17 @@ index 65bc426..4095ba7 100644
 +	 * deinterlace_release() frees the running ctx under it, which
 +	 * v4l2_m2m_suspend() waits on, and an ioctl waiting on the lock
 +	 * must not STREAMON on the suspended hardware in between.
++	 * Pin the video device over the unlock: with nothing open,
++	 * unregister runs the release callback, which frees dev.
 +	 */
 +	mutex_lock(&dev->dev_mutex);
 +	v4l2_m2m_suspend(dev->m2m_dev);
  	pm_runtime_force_suspend(&pdev->dev);
 +	free_irq(dev->irq, dev);
++	get_device(&dev->vfd.dev);
 +	video_unregister_device(&dev->vfd);
 +	mutex_unlock(&dev->dev_mutex);
++	put_device(&dev->vfd.dev);
  }
  
  static int deinterlace_runtime_resume(struct device *device)
