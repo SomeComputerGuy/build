@@ -16,12 +16,12 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-210891@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c |  8 +++++++-
- drivers/gpu/drm/panfrost/panfrost_job.h |  1 +
- 2 files changed, 8 insertions(+), 1 deletion(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 11 +++++++++--
+ drivers/gpu/drm/panfrost/panfrost_job.h |  2 ++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index d958b4d..9e1b433 100644
+index 34ff7cc..7a7aff8 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -259,6 +259,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
@@ -50,11 +50,13 @@ index d958b4d..9e1b433 100644
  			/* When the current job doesn't fail, the JM dequeues
  			 * the next job without waiting for an ACK, this means
  			 * we can have 2 jobs dequeued and only catch the
-@@ -595,8 +598,11 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
+@@ -595,8 +598,12 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
  			 * are inactive, but one job remains in pfdev->jobs[j],
  			 * consider it done. Of course that doesn't apply if a
  			 * failure happened since we cancelled execution of the
- 			 * job in _NEXT (see above).
+-			 * job in _NEXT (see above).
++			 * job in _NEXT (see above), or if the job was queued
++			 * while a reset was pending and never started.
  			 */
 +			if (pfdev->jobs[j][0]->jc == 0)
 +				dma_fence_set_error(pfdev->jobs[j][0]->done_fence, -ECANCELED);
@@ -63,13 +65,14 @@ index d958b4d..9e1b433 100644
  				done[j][0] = panfrost_dequeue_job(pfdev, j);
  			else
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
-index ad22d07..c30cf01 100644
+index ef951a9..9128254 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.h
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.h
-@@ -38,6 +38,7 @@ struct panfrost_job {
+@@ -37,6 +37,8 @@ struct panfrost_job {
+ 	struct panfrost_engine_usage *engine_usage;
  	bool is_profiled;
- 	/* Holds a reference on the cycle counter */
  	bool cycle_counter_ref;
++	/* JS_COMMAND_START was written for this submission */
 +	bool started;
  	ktime_t start_time;
  	u64 start_cycles;

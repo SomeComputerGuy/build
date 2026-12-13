@@ -25,10 +25,10 @@ v4: test result added; no code change.
  1 file changed, 14 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 2e43b37..82e58c5 100644
+index 971552c..071d025 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -437,8 +437,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
+@@ -442,8 +442,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
  
  			ret = ops->map_pages(ops, iova, paddr, pgsize, pgcount, prot,
  				       GFP_KERNEL, &mapped);
@@ -40,7 +40,7 @@ index 2e43b37..82e58c5 100644
  
  			/* Don't get stuck if things have gone wrong */
  			mapped = max(mapped, pgsize);
-@@ -454,7 +457,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
+@@ -459,7 +461,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
  	return 0;
  
  err_unmap_pages:
@@ -52,7 +52,7 @@ index 2e43b37..82e58c5 100644
  	return ret;
  }
  
-@@ -478,18 +484,20 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
+@@ -483,18 +488,20 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
  	if (IS_ERR(sgt))
  		return PTR_ERR(sgt);
  
