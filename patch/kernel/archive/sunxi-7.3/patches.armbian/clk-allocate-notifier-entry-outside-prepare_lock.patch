@@ -1,6 +1,6 @@
-From 8caf7f623ac115a982d2eef5502e3540ec604dea Mon Sep 17 00:00:00 2001
+From 883af8ec23cd4a7f9619bbd1505187b223f11764 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 11 Dec 2026 09:26:23 +0000
+Date: Sun, 13 Dec 2026 07:34:58 +0000
 Subject: [PATCH] clk: allocate notifier entry outside prepare_lock
 
 clk_notifier_register() allocated the clk_notifier and initialized
@@ -9,8 +9,8 @@ reclaim. prepare_lock is also taken on I/O paths, e.g.
 clk_get_rate() from an SPI transfer under the controller io_mutex,
 itself under the MTD block locks an elevator switch waits on.
 Entering reclaim there inverts the fs_reclaim ->
-q_usage_counter(io) order taught in blk_alloc_queue() and closes a
-circular locking dependency against elevator_change(), which
+q_usage_counter(io) order taught in blk_alloc_queue() and creates
+a circular locking dependency against elevator_change(), which
 freezes the queue before taking elevator_lock:
 
   &q->elevator_lock --> set->srcu --> &new->lock (mtdblock) -->
@@ -31,35 +31,36 @@ freezes the queue before taking elevator_lock:
        ...
        mtdblock_readsect
 
-Allocate and SRCU-initialize a speculative entry before taking
-prepare_lock and search the list under the lock; publish the
-speculative entry only if no entry for this clk exists, and free it
-after dropping the lock otherwise. Allocation failure is not fatal
-when an entry already exists. No clk pointer is dereferenced
-outside the lock, so callers need not pin the clk across the
-allocation. Mirror this in clk_notifier_unregister(): unlink the entry
-under prepare_lock once the chain is empty and do the SRCU cleanup
-and kfree after dropping it. Count notifiers only on successful
-registration and unregistration, and unlink a fresh entry when
-registration fails.
+On this board that prepare_lock -> fs_reclaim edge is this
+registration in sun50i_h616_ccu_probe(). Search for an existing
+entry under prepare_lock first and register directly on it. Only
+if there is none, drop the lock, allocate and SRCU-initialize
+the entry, relock and search again, freeing the speculative
+entry after dropping the lock if a registration raced in.
+Mirror this in clk_notifier_unregister(): unlink the entry
+under prepare_lock once the chain is empty and do the SRCU
+cleanup and kfree after dropping it. Count notifiers only on
+successful registration and unregistration, and unlink a fresh
+entry when registration fails.
 
 This removes the prepare_lock -> fs_reclaim edge of the cycle
-above. The companion SPI patch in this series removes the other
-edge into fs_reclaim; both are needed to close the cycle.
+above, for this board's reported instance. The companion SPI
+patch in this series removes the other edge into fs_reclaim;
+both are needed to break the cycle.
 
 Fixes: b2476490ef11 ("clk: introduce the common clock framework")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/clk/clk.c      |  76 ++++++++++++++++++++----------
+ drivers/clk/clk.c      |  82 +++++++++++++++++++++++---------
  drivers/clk/clk_test.c | 104 +++++++++++++++++++++++++++++++++++------
- 2 files changed, 142 insertions(+), 38 deletions(-)
+ 2 files changed, 150 insertions(+), 36 deletions(-)
 
 diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
-index 4d2cc86bfbeb..6a25b3133c10 100644
+index 4d2cc86bfbeb..5d5c6207ff9c 100644
 --- a/drivers/clk/clk.c
 +++ b/drivers/clk/clk.c
-@@ -4904,37 +4904,57 @@ void __clk_put(struct clk *clk)
+@@ -4904,8 +4904,8 @@ void __clk_put(struct clk *clk)
   */
  int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
  {
@@ -70,32 +71,13 @@ index 4d2cc86bfbeb..6a25b3133c10 100644
  
  	if (!clk || !nb)
  		return -EINVAL;
- 
-+	/*
-+	 * Allocate and SRCU-initialize a speculative entry before taking
-+	 * prepare_lock: both may enter fs reclaim, which must not happen
-+	 * under the lock. The entry is published only if no entry for
-+	 * this clk exists yet, so an allocation failure is not fatal
-+	 * when an entry can be reused.
-+	 */
-+	cn = kzalloc_obj(*cn);
-+	if (cn)
-+		srcu_init_notifier_head(&cn->notifier_head);
-+
+@@ -4913,28 +4913,58 @@ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
  	clk_prepare_lock();
  
  	/* search the list of notifiers for this clk */
 -	list_for_each_entry(cn, &clk_notifier_list, node)
 -		if (cn->clk == clk)
 -			goto found;
--
--	/* if clk wasn't in the notifier list, allocate new clk_notifier */
--	cn = kzalloc_obj(*cn);
--	if (!cn)
--		goto out;
--
--	cn->clk = clk;
--	srcu_init_notifier_head(&cn->notifier_head);
 +	list_for_each_entry(iter, &clk_notifier_list, node) {
 +		if (iter->clk == clk) {
 +			found = iter;
@@ -103,21 +85,48 @@ index 4d2cc86bfbeb..6a25b3133c10 100644
 +		}
 +	}
  
--	list_add(&cn->node, &clk_notifier_list);
+-	/* if clk wasn't in the notifier list, allocate new clk_notifier */
+-	cn = kzalloc_obj(*cn);
+-	if (!cn)
+-		goto out;
 +	if (!found) {
-+		if (!cn) {
-+			clk_prepare_unlock();
++		/*
++		 * No entry for this clk yet. Drop the lock and allocate
++		 * and SRCU-initialize the entry: both may enter fs
++		 * reclaim, which must not happen under prepare_lock.
++		 * Search again afterwards, as a registration may have
++		 * raced in.
++		 */
++		clk_prepare_unlock();
+ 
+-	cn->clk = clk;
+-	srcu_init_notifier_head(&cn->notifier_head);
++		cn = kzalloc_obj(*cn);
++		if (!cn)
 +			return -ENOMEM;
-+		}
+ 
+-	list_add(&cn->node, &clk_notifier_list);
++		cn->clk = clk;
++		srcu_init_notifier_head(&cn->notifier_head);
  
 -found:
 -	ret = srcu_notifier_chain_register(&cn->notifier_head, nb);
-+		cn->clk = clk;
-+		found = cn;
-+		list_add(&found->node, &clk_notifier_list);
-+	}
++		clk_prepare_lock();
  
 -	clk->core->notifier_count++;
++		list_for_each_entry(iter, &clk_notifier_list, node) {
++			if (iter->clk == clk) {
++				found = iter;
++				break;
++			}
++		}
++
++		if (!found) {
++			found = cn;
++			list_add(&found->node, &clk_notifier_list);
++		}
++	}
++
 +	ret = srcu_notifier_chain_register(&found->notifier_head, nb);
 +	if (!ret)
 +		clk->core->notifier_count++;
@@ -135,7 +144,7 @@ index 4d2cc86bfbeb..6a25b3133c10 100644
  	return ret;
  }
  EXPORT_SYMBOL_GPL(clk_notifier_register);
-@@ -4952,7 +4972,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
+@@ -4952,7 +4982,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
   */
  int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  {
@@ -144,7 +153,7 @@ index 4d2cc86bfbeb..6a25b3133c10 100644
  	int ret = -ENOENT;
  
  	if (!clk || !nb)
-@@ -4964,13 +4984,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4964,13 +4994,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  		if (cn->clk == clk) {
  			ret = srcu_notifier_chain_unregister(&cn->notifier_head, nb);
  
@@ -165,7 +174,7 @@ index 4d2cc86bfbeb..6a25b3133c10 100644
  			}
  			break;
  		}
-@@ -4978,6 +4999,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4978,6 +5009,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  
  	clk_prepare_unlock();
  
