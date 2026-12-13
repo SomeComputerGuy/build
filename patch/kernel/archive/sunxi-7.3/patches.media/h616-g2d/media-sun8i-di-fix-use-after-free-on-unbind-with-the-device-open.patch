@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sun, 13 Dec 2026 14:37:14 +0000
+Subject: [PATCH] media: sun8i-di: fix use-after-free on unbind with the device
+ open
+
+deinterlace_remove() called v4l2_m2m_release() before
+video_unregister_device(), and dev was devm memory. Unbinding
+with the node open left the open/release paths and the IRQ
+handler using freed memory.
+
+Quiesce the hardware in remove() while dev is still alive:
+v4l2_m2m_suspend() waits for the running job, then
+pm_runtime_force_suspend() turns the clocks and reset off
+and disables runtime PM, free the IRQ, and only then
+unregister the video device (unregister can run the release
+callback and free dev). Keep base, clocks and reset on devm;
+only the memory (dev, v4l2_dev, m2m_dev) is freed in the
+release callback, as in vim2m. Hold dev_mutex over
+v4l2_m2m_suspend(): it waits on the running ctx locklessly,
+and deinterlace_release() frees that ctx under dev_mutex, so
+an unbind racing close() must not let suspend wait on freed
+memory.
+
+Fixes: a4260ea49547 ("media: sun4i: Add H3 deinterlace driver")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ .../media/platform/sunxi/sun8i-di/sun8i-di.c  | 92 ++++++++++++-------
+ .../media/platform/sunxi/sun8i-di/sun8i-di.h  |  2 +
+ 2 files changed, 63 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
+index 65bc426..efba99c 100644
+--- a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
++++ b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
+@@ -163,8 +163,8 @@ static void deinterlace_device_run(void *priv)
+ 	/* neutral filter coefficients */
+ 	deinterlace_set_bits(dev, DEINTERLACE_FRM_CTRL,
+ 			     DEINTERLACE_FRM_CTRL_COEF_ACCESS);
+-	readl_poll_timeout(dev->base + DEINTERLACE_STATUS, val,
+-			   val & DEINTERLACE_STATUS_COEF_STATUS, 2, 40);
++	readl_poll_timeout_atomic(dev->base + DEINTERLACE_STATUS, val,
++				  val & DEINTERLACE_STATUS_COEF_STATUS, 2, 40);
+ 
+ 	for (i = 0; i < 32; i++) {
+ 		deinterlace_write(dev, DEINTERLACE_CH0_HORZ_COEF0 + i * 4,
+@@ -778,13 +778,22 @@ static const struct v4l2_file_operations deinterlace_fops = {
+ 	.mmap		= v4l2_m2m_fop_mmap,
+ };
+ 
++static void deinterlace_device_release(struct video_device *vfd)
++{
++	struct deinterlace_dev *dev = container_of(vfd, struct deinterlace_dev, vfd);
++
++	v4l2_device_unregister(&dev->v4l2_dev);
++	v4l2_m2m_release(dev->m2m_dev);
++	kfree(dev);
++}
++
+ static const struct video_device deinterlace_video_device = {
+ 	.name		= DEINTERLACE_NAME,
+ 	.vfl_dir	= VFL_DIR_M2M,
+ 	.fops		= &deinterlace_fops,
+ 	.ioctl_ops	= &deinterlace_ioctl_ops,
+ 	.minor		= -1,
+-	.release	= video_device_release_empty,
++	.release	= deinterlace_device_release,
+ 	.device_caps	= V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING,
+ };
+ 
+@@ -800,7 +809,7 @@ static int deinterlace_probe(struct platform_device *pdev)
+ 	struct video_device *vfd;
+ 	int irq, ret;
+ 
+-	dev = devm_kzalloc(&pdev->dev, sizeof(*dev), GFP_KERNEL);
++	dev = kzalloc_obj(*dev);
+ 	if (!dev)
+ 		return -ENOMEM;
+ 
+@@ -808,47 +817,60 @@ static int deinterlace_probe(struct platform_device *pdev)
+ 	dev->dev = &pdev->dev;
+ 
+ 	irq = platform_get_irq(pdev, 0);
+-	if (irq <= 0)
+-		return irq;
++	if (irq <= 0) {
++		ret = irq;
++		goto err_free;
++	}
+ 
+-	ret = devm_request_irq(dev->dev, irq, deinterlace_irq,
+-			       0, dev_name(dev->dev), dev);
++	ret = request_irq(irq, deinterlace_irq, 0, dev_name(dev->dev), dev);
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to request IRQ\n");
+ 
+-		return ret;
++		goto err_free;
+ 	}
++	dev->irq = irq;
+ 
+ 	dev->base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(dev->base))
+-		return PTR_ERR(dev->base);
++	if (IS_ERR(dev->base)) {
++		ret = PTR_ERR(dev->base);
++
++		goto err_free;
++	}
+ 
+ 	dev->bus_clk = devm_clk_get(dev->dev, "bus");
+ 	if (IS_ERR(dev->bus_clk)) {
+ 		dev_err(dev->dev, "Failed to get bus clock\n");
+ 
+-		return PTR_ERR(dev->bus_clk);
++		ret = PTR_ERR(dev->bus_clk);
++
++		goto err_free;
+ 	}
+ 
+ 	dev->mod_clk = devm_clk_get(dev->dev, "mod");
+ 	if (IS_ERR(dev->mod_clk)) {
+ 		dev_err(dev->dev, "Failed to get mod clock\n");
+ 
+-		return PTR_ERR(dev->mod_clk);
++		ret = PTR_ERR(dev->mod_clk);
++
++		goto err_free;
+ 	}
+ 
+ 	dev->ram_clk = devm_clk_get(dev->dev, "ram");
+ 	if (IS_ERR(dev->ram_clk)) {
+ 		dev_err(dev->dev, "Failed to get ram clock\n");
+ 
+-		return PTR_ERR(dev->ram_clk);
++		ret = PTR_ERR(dev->ram_clk);
++
++		goto err_free;
+ 	}
+ 
+ 	dev->rstc = devm_reset_control_get(dev->dev, NULL);
+ 	if (IS_ERR(dev->rstc)) {
+ 		dev_err(dev->dev, "Failed to get reset control\n");
+ 
+-		return PTR_ERR(dev->rstc);
++		ret = PTR_ERR(dev->rstc);
++
++		goto err_free;
+ 	}
+ 
+ 	mutex_init(&dev->dev_mutex);
+@@ -857,7 +879,7 @@ static int deinterlace_probe(struct platform_device *pdev)
+ 	if (ret) {
+ 		dev_err(dev->dev, "Failed to register V4L2 device\n");
+ 
+-		return ret;
++		goto err_free;
+ 	}
+ 
+ 	vfd = &dev->vfd;
+@@ -868,9 +890,19 @@ static int deinterlace_probe(struct platform_device *pdev)
+ 		 deinterlace_video_device.name);
+ 	video_set_drvdata(vfd, dev);
+ 
++	dev->m2m_dev = v4l2_m2m_init(&deinterlace_m2m_ops);
++	if (IS_ERR(dev->m2m_dev)) {
++		v4l2_err(&dev->v4l2_dev,
++			 "Failed to initialize V4L2 M2M device\n");
++		ret = PTR_ERR(dev->m2m_dev);
++
++		goto err_v4l2;
++	}
++
+ 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
+ 	if (ret) {
+ 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
++		v4l2_m2m_release(dev->m2m_dev);
+ 
+ 		goto err_v4l2;
+ 	}
+@@ -878,25 +910,18 @@ static int deinterlace_probe(struct platform_device *pdev)
+ 	v4l2_info(&dev->v4l2_dev,
+ 		  "Device registered as /dev/video%d\n", vfd->num);
+ 
+-	dev->m2m_dev = v4l2_m2m_init(&deinterlace_m2m_ops);
+-	if (IS_ERR(dev->m2m_dev)) {
+-		v4l2_err(&dev->v4l2_dev,
+-			 "Failed to initialize V4L2 M2M device\n");
+-		ret = PTR_ERR(dev->m2m_dev);
+-
+-		goto err_video;
+-	}
+-
+ 	platform_set_drvdata(pdev, dev);
+ 
+ 	pm_runtime_enable(dev->dev);
+ 
+ 	return 0;
+ 
+-err_video:
+-	video_unregister_device(&dev->vfd);
+ err_v4l2:
+ 	v4l2_device_unregister(&dev->v4l2_dev);
++err_free:
++	if (dev->irq)
++		free_irq(dev->irq, dev);
++	kfree(dev);
+ 
+ 	return ret;
+ }
+@@ -905,11 +930,16 @@ static void deinterlace_remove(struct platform_device *pdev)
+ {
+ 	struct deinterlace_dev *dev = platform_get_drvdata(pdev);
+ 
+-	v4l2_m2m_release(dev->m2m_dev);
+-	video_unregister_device(&dev->vfd);
+-	v4l2_device_unregister(&dev->v4l2_dev);
+-
++	/*
++	 * Hold dev_mutex over the wait: deinterlace_release() frees the
++	 * running ctx under it, and v4l2_m2m_suspend() waits on that ctx.
++	 */
++	mutex_lock(&dev->dev_mutex);
++	v4l2_m2m_suspend(dev->m2m_dev);
++	mutex_unlock(&dev->dev_mutex);
+ 	pm_runtime_force_suspend(&pdev->dev);
++	free_irq(dev->irq, dev);
++	video_unregister_device(&dev->vfd);
+ }
+ 
+ static int deinterlace_runtime_resume(struct device *device)
+diff --git a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.h b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.h
+index 0254251..c0548aa 100644
+--- a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.h
++++ b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.h
+@@ -232,6 +232,8 @@ struct deinterlace_dev {
+ 	struct clk		*ram_clk;
+ 
+ 	struct reset_control	*rstc;
++
++	int			irq;
+ };
+ 
+ #endif
+-- 
+2.55.0
+
