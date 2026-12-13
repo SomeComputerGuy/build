@@ -337,7 +337,7 @@ prepare_board() {
 			set_ethernet_irq_and_rps 8 7 0 ""
 			;;
 		sun7i) # try to redistribute eth0 irq to dedicated core
-			echo 2 > /proc/irq/$(awk -F":" '/eth0/ {print $1}' < /proc/interrupts | sed 's/\ //g')/smp_affinity 2> /dev/null
+			set_ethernet_irq_and_rps 2 "" 0 ""
 			;;
 		sun8i*) # H3/R40/V40 boards, try to do the best based on specific board since interfaces vary a lot
 			# 10 or 120 sec user feedback that the board is ready after 1st login with 3.4 kernel
