@@ -411,8 +411,6 @@ prepare_board() {
 			[[ -n $_sunxi_mmc_irq ]] && echo 8 > /proc/irq/${_sunxi_mmc_irq}/smp_affinity
 			# Wait (up to 5s) for end0/eth0: the driver is a module
 			set_ethernet_irq_and_rps 8 7 32768 ""
-			# OrangePi win GMAC is very unstable on gigabit. Limit it down to 100Mb solve problems
-			[[ $BOARD == orangepiwin && $BRANCH == default ]] && ethtool -s eth0 speed 100 duplex full
 			;;
 	esac
 } # prepare_board
