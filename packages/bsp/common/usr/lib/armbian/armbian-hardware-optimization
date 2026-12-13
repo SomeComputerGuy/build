@@ -355,7 +355,7 @@ prepare_board() {
 			case ${KERNELID} in
 				3*)
 					# BSP kernel
-					GbE="gmac0"
+					IrqName="gmac0"
 					WiFi="wlan0"
 					USB1="usb2"
 					USB2="usb3"
@@ -363,7 +363,7 @@ prepare_board() {
 					;;
 				*)
 					# Mainline kernel
-					GbE="eth0"
+					IrqName=""
 					WiFi="wlan0"
 					USB1="usb3"
 					USB2="usb4"
@@ -376,8 +376,7 @@ prepare_board() {
 			case "${BOARD}:${BOARD_NAME}" in
 				*:"Orange Pi+" | *:"Orange Pi+ 2" | *:"Orange Pi+ 2E" | *:"Banana Pi M2*" | *:"NanoPi M1 Plus" | *:"NanoPi M1+")
 					# Send GBit Ethernet IRQs to cpu3
-					echo 8 > /proc/irq/$(awk -F":" "/${GbE}/ {print \$1}" < /proc/interrupts | sed 's/\ //g')/smp_affinity
-					echo 7 > /sys/class/net/eth0/queues/rx-0/rps_cpus
+					set_ethernet_irq_and_rps 8 7 0 "${IrqName}"
 					;;
 				*:"NanoPi M1" | *:"Orange Pi PC Plus" | *:"Orange Pi PC +" | *:"Orange Pi PC" | *:"NanoPi Neo" | *:"Orange Pi Zero")
 					# Send 3rd USB port's IRQs to cpu3
@@ -399,7 +398,7 @@ prepare_board() {
 					for i in $(awk -F':' '/hcd:usb/{print $1}' < /proc/interrupts | sed 's/\ //g'); do
 						echo 4 > /proc/irq/$i/smp_affinity
 					done
-					echo 8 > /proc/irq/$(awk -F":" "/${GbE}/ {print \$1}" < /proc/interrupts | sed 's/\ //g')/smp_affinity
+					set_ethernet_irq_and_rps 8 "" 0 "${IrqName}"
 					;;
 			esac
 			;;
