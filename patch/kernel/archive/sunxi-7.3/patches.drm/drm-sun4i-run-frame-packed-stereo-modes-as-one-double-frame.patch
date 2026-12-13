@@ -60,7 +60,7 @@ index 62ce936..725ede7 100644
  	if (engine && engine->ops && engine->ops->atomic_check)
  		ret = engine->ops->atomic_check(engine, crtc_state);
  	if (old_state->no_vblank &&
-@@ -212,7 +217,23 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+@@ -212,7 +217,35 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
  	sunxi_engine_mode_set(scrtc->engine, mode);
  }
  
@@ -75,6 +75,18 @@ index 62ce936..725ede7 100644
 +		return MODE_BAD_HVALUE;
 +	if (h > 4096)
 +		return MODE_BAD_VVALUE;
++
++	/* TCON V_TOTAL field is 13 bits wide */
++	if (mode->flags & DRM_MODE_FLAG_INTERLACE) {
++		if (mode->vtotal > 8191)
++			return MODE_BAD_VVALUE;
++	} else if ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
++		   DRM_MODE_FLAG_3D_FRAME_PACKING) {
++		if (mode->vtotal > 8191 / 4)
++			return MODE_BAD_VVALUE;
++	} else if (mode->vtotal > 8191 / 2) {
++		return MODE_BAD_VVALUE;
++	}
 +
 +	return MODE_OK;
 +}
@@ -221,7 +233,7 @@ index 10116bf..d96505a 100644
  		/* BSP algorithm assumes 80% efficiency of VI scaler unit */
  		ability *= 80;
 -		do_div(ability, mode->vdisplay * fps * max(src_w, dst_w));
-+		do_div(ability, lines * fps * max(src_w, dst_w));
++		ability = div64_u64(ability, (u64)lines * fps * max(src_w, dst_w));
  
  		required = src_h * 100 / dst_h;
  

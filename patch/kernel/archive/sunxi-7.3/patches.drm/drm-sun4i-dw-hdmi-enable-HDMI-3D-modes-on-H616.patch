@@ -15,7 +15,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i
 index d8d5966..b0e5a0b 100644
 --- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
-@@ -229,12 +229,22 @@ sun8i_dw_hdmi_encoder_helper_funcs = {
+@@ -229,12 +229,25 @@ sun8i_dw_hdmi_encoder_helper_funcs = {
  	.atomic_mode_set = sun8i_dw_hdmi_encoder_atomic_mode_set,
  };
  
@@ -23,8 +23,11 @@ index d8d5966..b0e5a0b 100644
 +static int sun8i_dw_hdmi_mode_clock(const struct drm_display_mode *mode)
 +{
 +	if ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
-+	    DRM_MODE_FLAG_3D_FRAME_PACKING)
++	    DRM_MODE_FLAG_3D_FRAME_PACKING) {
++		if (mode->clock > INT_MAX / 2)
++			return INT_MAX;
 +		return mode->clock * 2;
++	}
 +
 +	return mode->clock;
 +}
