@@ -1,6 +1,6 @@
-From 4983c5edd92e512cac4c9252c0d7372f6ce666ee Mon Sep 17 00:00:00 2001
+From 0e52181cede7ec72c0b4a98a139a5675b3a383cc Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sun, 13 Dec 2026 07:34:53 +0000
+Date: Sun, 13 Dec 2026 11:21:46 +0000
 Subject: [PATCH] spi: don't enter reclaim while holding io_mutex
 
 spi_map_msg() allocates the dummy TX/RX buffers and, through
@@ -39,7 +39,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  3 files changed, 33 insertions(+)
 
 diff --git a/drivers/spi/spi-mem.c b/drivers/spi/spi-mem.c
-index 8047b7508c8d..9e8ee49f4e68 100644
+index 8047b7508c8d..3ecf8e0bef3f 100644
 --- a/drivers/spi/spi-mem.c
 +++ b/drivers/spi/spi-mem.c
 @@ -10,6 +10,7 @@
@@ -50,11 +50,16 @@ index 8047b7508c8d..9e8ee49f4e68 100644
  #include <linux/sched/task_stack.h>
  
  #define CREATE_TRACE_POINTS
-@@ -300,6 +301,8 @@ static int spi_mem_access_start(struct spi_mem *mem)
+@@ -296,10 +297,12 @@ bool spi_mem_supports_op(struct spi_mem *mem, const struct spi_mem_op *op)
+ }
+ EXPORT_SYMBOL_GPL(spi_mem_supports_op);
+ 
+-static int spi_mem_access_start(struct spi_mem *mem)
++static int spi_mem_access_start(struct spi_mem *mem, unsigned int *noio_flags)
  {
  	struct spi_controller *ctlr = mem->spi->controller;
  
-+	ctlr->mem_noio_flags = memalloc_noio_save();
++	*noio_flags = memalloc_noio_save();
 +
  	/*
  	 * Flush the message queue before executing our SPI memory
@@ -63,15 +68,22 @@ index 8047b7508c8d..9e8ee49f4e68 100644
  		if (ret < 0) {
  			dev_err(&ctlr->dev, "Failed to power device: %d\n",
  				ret);
-+			memalloc_noio_restore(ctlr->mem_noio_flags);
++			memalloc_noio_restore(*noio_flags);
  			return ret;
  		}
  	}
-@@ -329,6 +333,7 @@ static void spi_mem_access_end(struct spi_mem *mem)
+@@ -323,12 +327,13 @@ static int spi_mem_access_start(struct spi_mem *mem)
+ 	return 0;
+ }
+ 
+-static void spi_mem_access_end(struct spi_mem *mem)
++static void spi_mem_access_end(struct spi_mem *mem, unsigned int noio_flags)
+ {
+ 	struct spi_controller *ctlr = mem->spi->controller;
  
  	mutex_unlock(&ctlr->io_mutex);
  	mutex_unlock(&ctlr->bus_lock_mutex);
-+	memalloc_noio_restore(ctlr->mem_noio_flags);
++	memalloc_noio_restore(noio_flags);
  
  	if (ctlr->auto_runtime_pm)
  		pm_runtime_put(ctlr->dev.parent);
@@ -83,6 +95,24 @@ index 8047b7508c8d..9e8ee49f4e68 100644
  	int ret;
  
  	/* Make sure the operation frequency is correct before going futher */
+@@ -420,7 +426,7 @@ int spi_mem_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
+ 		return -EOPNOTSUPP;
+ 
+ 	if (ctlr->mem_ops && ctlr->mem_ops->exec_op && !spi_get_csgpiod(mem->spi, 0)) {
+-		ret = spi_mem_access_start(mem);
++		ret = spi_mem_access_start(mem, &noio_flags);
+ 		if (ret)
+ 			return ret;
+ 
+@@ -428,7 +434,7 @@ int spi_mem_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
+ 		ret = ctlr->mem_ops->exec_op(mem, op);
+ 		trace_spi_mem_stop_op(mem, op);
+ 
+-		spi_mem_access_end(mem);
++		spi_mem_access_end(mem, noio_flags);
+ 
+ 		/*
+ 		 * Some controllers only optimize specific paths (typically the
 @@ -450,7 +456,10 @@ int spi_mem_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
  	 * we're guaranteed that this buffer is DMA-able, as required by the
  	 * SPI layer.
@@ -94,6 +124,106 @@ index 8047b7508c8d..9e8ee49f4e68 100644
  	if (!tmpbuf)
  		return -ENOMEM;
  
+@@ -746,6 +755,7 @@ spi_mem_dirmap_create(struct spi_mem *mem,
+ {
+ 	struct spi_controller *ctlr = mem->spi->controller;
+ 	struct spi_mem_dirmap_desc *desc;
++	unsigned int noio_flags;
+ 	int ret = -ENOTSUPP;
+ 
+ 	/* Make sure the number of address cycles is between 1 and 8 bytes. */
+@@ -781,7 +791,7 @@ spi_mem_dirmap_create(struct spi_mem *mem,
+ 	desc->info = *info;
+ 	desc->info.op_tmpl = &desc->info.primary_op_tmpl;
+ 	if (ctlr->mem_ops && ctlr->mem_ops->dirmap_create) {
+-		ret = spi_mem_access_start(mem);
++		ret = spi_mem_access_start(mem, &noio_flags);
+ 		if (ret) {
+ 			kfree(desc);
+ 			return ERR_PTR(ret);
+@@ -789,7 +799,7 @@ spi_mem_dirmap_create(struct spi_mem *mem,
+ 
+ 		ret = ctlr->mem_ops->dirmap_create(desc);
+ 
+-		spi_mem_access_end(mem);
++		spi_mem_access_end(mem, noio_flags);
+ 	}
+ 
+ 	if (ret) {
+@@ -916,6 +926,7 @@ ssize_t spi_mem_dirmap_read(struct spi_mem_dirmap_desc *desc,
+ 			    u64 offs, size_t len, void *buf)
+ {
+ 	struct spi_controller *ctlr = desc->mem->spi->controller;
++	unsigned int noio_flags;
+ 	ssize_t ret;
+ 
+ 	if (desc->info.op_tmpl->data.dir != SPI_MEM_DATA_IN)
+@@ -927,13 +938,13 @@ ssize_t spi_mem_dirmap_read(struct spi_mem_dirmap_desc *desc,
+ 	if (desc->nodirmap) {
+ 		ret = spi_mem_no_dirmap_read(desc, offs, len, buf);
+ 	} else if (ctlr->mem_ops && ctlr->mem_ops->dirmap_read) {
+-		ret = spi_mem_access_start(desc->mem);
++		ret = spi_mem_access_start(desc->mem, &noio_flags);
+ 		if (ret)
+ 			return ret;
+ 
+ 		ret = ctlr->mem_ops->dirmap_read(desc, offs, len, buf);
+ 
+-		spi_mem_access_end(desc->mem);
++		spi_mem_access_end(desc->mem, noio_flags);
+ 	} else {
+ 		ret = -ENOTSUPP;
+ 	}
+@@ -962,6 +973,7 @@ ssize_t spi_mem_dirmap_write(struct spi_mem_dirmap_desc *desc,
+ 			     u64 offs, size_t len, const void *buf)
+ {
+ 	struct spi_controller *ctlr = desc->mem->spi->controller;
++	unsigned int noio_flags;
+ 	ssize_t ret;
+ 
+ 	if (desc->info.op_tmpl->data.dir != SPI_MEM_DATA_OUT)
+@@ -973,13 +985,13 @@ ssize_t spi_mem_dirmap_write(struct spi_mem_dirmap_desc *desc,
+ 	if (desc->nodirmap) {
+ 		ret = spi_mem_no_dirmap_write(desc, offs, len, buf);
+ 	} else if (ctlr->mem_ops && ctlr->mem_ops->dirmap_write) {
+-		ret = spi_mem_access_start(desc->mem);
++		ret = spi_mem_access_start(desc->mem, &noio_flags);
+ 		if (ret)
+ 			return ret;
+ 
+ 		ret = ctlr->mem_ops->dirmap_write(desc, offs, len, buf);
+ 
+-		spi_mem_access_end(desc->mem);
++		spi_mem_access_end(desc->mem, noio_flags);
+ 	} else {
+ 		ret = -ENOTSUPP;
+ 	}
+@@ -1036,6 +1048,7 @@ int spi_mem_poll_status(struct spi_mem *mem,
+ 			u16 timeout_ms)
+ {
+ 	struct spi_controller *ctlr = mem->spi->controller;
++	unsigned int noio_flags;
+ 	int ret = -EOPNOTSUPP;
+ 	int read_status_ret;
+ 	u16 status;
+@@ -1045,7 +1058,7 @@ int spi_mem_poll_status(struct spi_mem *mem,
+ 		return -EINVAL;
+ 
+ 	if (ctlr->mem_ops && ctlr->mem_ops->poll_status && !spi_get_csgpiod(mem->spi, 0)) {
+-		ret = spi_mem_access_start(mem);
++		ret = spi_mem_access_start(mem, &noio_flags);
+ 		if (ret)
+ 			return ret;
+ 
+@@ -1053,7 +1066,7 @@ int spi_mem_poll_status(struct spi_mem *mem,
+ 						 initial_delay_us, polling_delay_us,
+ 						 timeout_ms);
+ 
+-		spi_mem_access_end(mem);
++		spi_mem_access_end(mem, noio_flags);
+ 	}
+ 
+ 	if (ret == -EOPNOTSUPP) {
 diff --git a/drivers/spi/spi.c b/drivers/spi/spi.c
 index 8a06fb4e309a..7c248d1f416d 100644
 --- a/drivers/spi/spi.c
@@ -206,27 +336,5 @@ index 8a06fb4e309a..7c248d1f416d 100644
  }
  
  /*-------------------------------------------------------------------------*/
-diff --git a/include/linux/spi/spi.h b/include/linux/spi/spi.h
-index fb4baa0d3398..4924da8045b4 100644
---- a/include/linux/spi/spi.h
-+++ b/include/linux/spi/spi.h
-@@ -446,6 +446,8 @@ extern struct spi_device *devm_spi_new_ancillary_device(struct spi_device *spi,
-  * @max_message_size: function that returns the max message size for
-  *	a &spi_device; may be %NULL, so the default %SIZE_MAX will be used.
-  * @io_mutex: mutex for physical bus access
-+ * @mem_noio_flags: NOIO scope flags saved by spi_mem_access_start()
-+ *	and restored by spi_mem_access_end(); serialized by bus_lock_mutex
-  * @add_lock: mutex to avoid adding devices to the same chipselect
-  * @bus_lock_spinlock: spinlock for SPI bus locking
-  * @bus_lock_mutex: mutex for exclusion of multiple callers
-@@ -666,6 +668,7 @@ struct spi_controller {
- 
- 	/* I/O mutex */
- 	struct mutex		io_mutex;
-+	unsigned int		mem_noio_flags;
- 
- 	/* Used to avoid adding the same CS twice */
- 	struct mutex		add_lock;
 -- 
 2.55.0
-
