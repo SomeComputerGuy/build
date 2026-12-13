@@ -19,7 +19,12 @@ if it stays set, with a ratelimited warning in both places. The
 thread wait covers the normal retry path; the transmit() wait covers
 the core timeout path, which cancels a transmit with no attempt_done
 call and hence no IRQ-thread wait. In the normal flow the bit is
-already clear in transmit().
+already clear in transmit(). The thread polls before snapshotting
+the status, so a completion for a following frame the core started
+during the poll is the one reported. If transmit() times out, mute
+the TX irqs so the still-running frame's late completion is not
+reported as a later frame's result; the next transmit clears the
+latched completion before unmuting and loading its frame.
 
 LibreELEC's Jonas Karlman patch 0043 instead maps DONE|ERROR_INIT to
 LOW_DRIVE with a 100ms delay on Rockchip; polling the send bit waits
@@ -40,13 +45,14 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  #include <linux/module.h>
  #include <linux/platform_device.h>
  #include <linux/sched.h>
-@@ -77,6 +78,19 @@
+@@ -77,6 +78,20 @@ static u8 dw_hdmi_read(struct dw_hdmi_cec *cec, int offset)
  	return cec->ops->read(cec->hdmi, offset);
  }
  
 +/*
-+ * The longest frame is 16 bytes, about 170 bits on the wire; at up to
-+ * 2.4 ms per bit that is about 410 ms, so wait up to 500 ms.
++ * The longest frame is 16 bytes, about 170 bits on the wire; at the
++ * maximum bit period plus signal free time that is about 490 ms, so
++ * wait up to 1 s.
 + */
 +static int dw_hdmi_cec_wait_send_clear(struct dw_hdmi_cec *cec)
 +{
@@ -54,21 +60,23 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
 +
 +	return read_poll_timeout(dw_hdmi_read, ctrl,
 +				 !(ctrl & CEC_CTRL_START),
-+				 1000, 500000, false, cec, HDMI_CEC_CTRL);
++				 1000, 1000000, false, cec, HDMI_CEC_CTRL);
 +}
 +
  static int dw_hdmi_cec_log_addr(struct cec_adapter *adap, u8 logical_addr)
  {
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
-@@ -97,6 +111,7 @@
+@@ -97,6 +112,9 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
  {
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
  	unsigned int i, ctrl;
++	const unsigned int tx_irqs = CEC_STAT_ERROR_INIT | CEC_STAT_DONE |
++				     CEC_STAT_NACK | CEC_STAT_ARBLOST;
 +	int ret;
  
  	switch (signal_free_time) {
  	case CEC_SIGNAL_FREE_TIME_RETRY:
-@@ -111,6 +126,13 @@
+@@ -111,6 +129,29 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
  		break;
  	}
  
@@ -76,23 +84,43 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
 +	if (ret) {
 +		dev_warn_ratelimited(&adap->devnode.dev,
 +				     "timed out waiting for the CEC transmitter to go idle\n");
++		cec->tx_done = false;
++		dw_hdmi_write(cec, dw_hdmi_read(cec, HDMI_IH_MUTE_CEC_STAT0) |
++					    tx_irqs,
++			      HDMI_IH_MUTE_CEC_STAT0);
 +		return ret;
 +	}
++
++	/*
++	 * Clear a stale completion latched while the TX irqs were
++	 * muted, before unmuting, or it would be reported as this
++	 * frame's result.
++	 */
++	dw_hdmi_write(cec, dw_hdmi_read(cec, HDMI_IH_CEC_STAT0) & tx_irqs,
++		      HDMI_IH_CEC_STAT0);
++	cec->tx_done = false;
++	dw_hdmi_write(cec, dw_hdmi_read(cec, HDMI_IH_MUTE_CEC_STAT0) &
++					    ~tx_irqs,
++		      HDMI_IH_MUTE_CEC_STAT0);
 +
  	for (i = 0; i < msg->len; i++)
  		dw_hdmi_write(cec, msg->msg[i], HDMI_CEC_TX_DATA0 + i);
  
-@@ -164,7 +186,13 @@
+@@ -164,8 +205,16 @@ static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
  
  	if (cec->tx_done) {
 +		int ret;
++		unsigned int status;
 +
- 		cec->tx_done = false;
 +		ret = dw_hdmi_cec_wait_send_clear(cec);
 +		if (ret)
 +			dev_warn_ratelimited(&adap->devnode.dev,
 +					     "timed out waiting for the CEC transmitter to go idle\n");
- 		cec_transmit_attempt_done(adap, cec->tx_status);
++		status = cec->tx_status;
+ 		cec->tx_done = false;
+-		cec_transmit_attempt_done(adap, cec->tx_status);
++		cec_transmit_attempt_done(adap, status);
  	}
  	if (cec->rx_done) {
+ 		struct cec_msg msg = {};
