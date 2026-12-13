@@ -34,8 +34,8 @@ This patch was developed with the help of an AI assistant (Claude);
 I have reviewed and tested it.
 
 ---
- drivers/iommu/sun50i-iommu.c | 180 ++--
- 1 file changed, 166 insertions(+), 14 deletions(-)
+ drivers/iommu/sun50i-iommu.c | 170 ++--
+ 1 file changed, 162 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
 --- a/drivers/iommu/sun50i-iommu.c
@@ -48,7 +48,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  #include <linux/bitfield.h>
  #include <linux/bug.h>
  #include <linux/clk.h>
-@@ -138,6 +139,13 @@
+@@ -143,6 +144,13 @@
  	u32 *dt;
  	dma_addr_t dt_dma;
  
@@ -62,7 +62,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	struct sun50i_iommu *iommu;
  };
  
-@@ -321,16 +329,60 @@
+@@ -326,16 +334,60 @@
  	return page | flags | SUN50I_PTE_PAGE_VALID;
  }
  
@@ -127,7 +127,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -367,6 +419,8 @@
+@@ -372,6 +424,8 @@
  static void sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
  				   unsigned long iova, size_t size)
  {
@@ -136,23 +136,19 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	assert_spin_locked(&iommu->iommu_lock);
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, 0);
-@@ -377,11 +431,10 @@
- 		sun50i_iommu_zap_iova(iommu, iova + size);
- 		sun50i_iommu_zap_iova(iommu, iova + size + SPAGE_SIZE);
+@@ -388,6 +442,11 @@
+ 		sun50i_iommu_zap_ptw_cache(iommu, iova + size);
+ 		sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M);
  	}
--	sun50i_iommu_zap_ptw_cache(iommu, iova);
--	sun50i_iommu_zap_ptw_cache(iommu, iova + SZ_1M);
--	if (size > SZ_1M) {
--		sun50i_iommu_zap_ptw_cache(iommu, iova + size);
--		sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M);
 +	if (size) {
 +		for (idx = sun50i_iova_get_dte_index(iova);
 +		     idx <= sun50i_iova_get_dte_index(iova + size - 1); idx++)
 +			sun50i_iommu_zap_ptw_cache(iommu, idx * SZ_1M);
- 	}
++	}
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, IOMMU_AUTO_GATING_ENABLE);
-@@ -414,6 +467,49 @@
+ }
+@@ -414,6 +473,49 @@
  	return ret;
  }
  
@@ -202,7 +198,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
  {
  	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
-@@ -431,8 +527,20 @@
+@@ -431,6 +533,16 @@
  	if (!iommu)
  		return;
  
@@ -217,24 +213,17 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
 +	sun50i_iommu_clean_dirty_pt(sun50i_domain, 0, NUM_DT_ENTRIES - 1);
 +
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
--	sun50i_iommu_flush_all_tlb(iommu);
-+	/* Registers belong to the current domain and may be powered down */
-+	if (iommu->domain == domain)
-+		sun50i_iommu_flush_all_tlb(iommu);
+ 	sun50i_iommu_flush_all_tlb(iommu);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
- }
- 
-@@ -443,6 +551,9 @@
+@@ -443,6 +555,7 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
-+	if (!iommu)
-+		return -ENODEV;
 +	sun50i_iommu_sync_pt_range(sun50i_domain, iova, size);
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,7 +564,27 @@
+@@ -453,7 +566,27 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -263,7 +252,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  }
  
  static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
-@@ -667,7 +798,6 @@
+@@ -672,7 +805,6 @@
  		paddr += SPAGE_SIZE;
  	}
  
@@ -271,7 +260,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	*mapped = size;
  
  out:
-@@ -679,12 +809,14 @@
+@@ -684,12 +816,14 @@
  {
  	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
  	phys_addr_t pt_phys;
@@ -287,7 +276,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	if (!sun50i_dte_is_pt_valid(dte))
  		return 0;
  
-@@ -696,7 +828,18 @@
+@@ -701,7 +835,18 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
@@ -307,7 +296,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  
  	return size;
  }
-@@ -784,6 +927,15 @@
+@@ -789,6 +934,15 @@
  {
  	unsigned int i;
  
