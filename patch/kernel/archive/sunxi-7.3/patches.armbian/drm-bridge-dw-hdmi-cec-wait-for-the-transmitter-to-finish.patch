@@ -40,18 +40,11 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  #include <linux/module.h>
  #include <linux/platform_device.h>
  #include <linux/sched.h>
-@@ -77,6 +78,26 @@
+@@ -77,6 +78,19 @@
  	return cec->ops->read(cec->hdmi, offset);
  }
  
 +/*
-+ * The transmitter clears CEC_CTRL_START when an attempt ends. Wait for
-+ * that bit before reporting the result or starting the next attempt:
-+ * starting again while it is set makes the hardware raise
-+ * CEC_STAT_ERROR_INIT at once, so the core burns all retries without
-+ * putting a frame on the wire. The vendor driver polls the same bit
-+ * before reading the status and retrying.
-+ *
 + * The longest frame is 16 bytes, about 170 bits on the wire; at up to
 + * 2.4 ms per bit that is about 410 ms, so wait up to 500 ms.
 + */
@@ -67,7 +60,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  static int dw_hdmi_cec_log_addr(struct cec_adapter *adap, u8 logical_addr)
  {
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
-@@ -97,6 +118,7 @@
+@@ -97,6 +111,7 @@
  {
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
  	unsigned int i, ctrl;
@@ -75,7 +68,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  
  	switch (signal_free_time) {
  	case CEC_SIGNAL_FREE_TIME_RETRY:
-@@ -111,6 +133,13 @@
+@@ -111,6 +126,13 @@
  		break;
  	}
  
@@ -89,7 +82,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  	for (i = 0; i < msg->len; i++)
  		dw_hdmi_write(cec, msg->msg[i], HDMI_CEC_TX_DATA0 + i);
  
-@@ -164,7 +193,13 @@
+@@ -164,7 +186,13 @@
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
  
  	if (cec->tx_done) {
