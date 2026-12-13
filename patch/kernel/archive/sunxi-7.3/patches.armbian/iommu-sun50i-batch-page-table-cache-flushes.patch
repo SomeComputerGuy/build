@@ -249,7 +249,7 @@ I have reviewed and tested it.
  	u32 dte, pages, i;
  	u32 *pte_addr;
  
-@@ -701,7 +808,25 @@
+@@ -701,7 +808,24 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
@@ -257,18 +257,17 @@ I have reviewed and tested it.
 +	/*
 +	 * Record each cleared PT for the batched clean in
 +	 * .iotlb_sync or .flush_iotlb_all instead of cleaning now.
-+	 * The address is stored only when the bit was clear, so a
-+	 * run of pages in one PT pays for it once.
++	 * The barrier pairs with the cleaner's read barrier, so a
++	 * flush running from the FQ timer on another CPU cannot
++	 * miss this clear when it takes the dirty bit.
 +	 */
 +	for (idx = sun50i_iova_get_dte_index(iova);
 +	     idx <= sun50i_iova_get_dte_index(iova + size - 1); idx++) {
 +		phys_addr_t idx_pt_phys;
 +
-+		if (test_bit(idx, sun50i_domain->dirty_pt))
-+			continue;
 +		idx_pt_phys = sun50i_dte_get_pt_address(sun50i_domain->dt[idx]);
 +		WRITE_ONCE(sun50i_domain->dirty_pt_phys[idx], (u32)idx_pt_phys);
-+		/* Publish the PT address before the dirty bit */
++		/* Publish the clear before the dirty bit */
 +		smp_wmb();
 +		set_bit(idx, sun50i_domain->dirty_pt);
 +	}
@@ -276,7 +275,7 @@ I have reviewed and tested it.
  
  	return size;
  }
-@@ -789,6 +914,9 @@
+@@ -789,6 +913,9 @@
  {
  	unsigned int i;
  
