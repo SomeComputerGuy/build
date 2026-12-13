@@ -11,9 +11,11 @@ H616, MTU 1500, TCP down + UDP up at 600 Mbit/s: 23818 -> 0 lost frames.
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
+diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
+index 6f880c9..eecf88e 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-@@ -284,6 +284,7 @@
+@@ -283,6 +283,7 @@ static const struct emac_variant emac_variant_h6 = {
  #define EMAC_TX_FLOW_CTL_EN             BIT(0)
  #define EMAC_TX_FLOW_CTL_ZQP_FRM_EN	BIT(1)
  #define EMAC_TX_FLOW_CTL_PAUSE_TIME	GENMASK(19, 4)
@@ -21,18 +23,18 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #define EMAC_TX_FLOW_CTL_STA		BIT(31)
  
  /* Used in EMAC_INT_STA */
-@@ -945,10 +946,12 @@
- 	readl_poll_timeout(ioaddr + EMAC_TX_FLOW_CTL, v,
- 			   !(v & EMAC_TX_FLOW_CTL_STA), 10, 10000);
- 	v &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
--	       EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME);
-+	       EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME |
-+	       EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT);
+@@ -912,10 +913,12 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+ 	writel(v, ioaddr + EMAC_RX_CTL0);
+ 
+ 	txv &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
+-		 EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME);
++		 EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME |
++		 EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT);
  	if (fc & FLOW_TX)
- 		v |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
--		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
-+		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time) |
-+		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT, 1);
- 	writel(v, ioaddr + EMAC_TX_FLOW_CTL);
+ 		txv |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
+-		       FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
++		       FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time) |
++		       FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_FRM_SLOT, 1);
+ 	writel(txv, ioaddr + EMAC_TX_FLOW_CTL);
  }
  

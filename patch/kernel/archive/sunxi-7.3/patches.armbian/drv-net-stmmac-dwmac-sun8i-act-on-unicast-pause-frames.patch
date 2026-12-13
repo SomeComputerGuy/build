@@ -14,10 +14,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-index c7e28fe..9045a7a 100644
+index 948e907..6f880c9 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-@@ -261,6 +261,7 @@ static const struct emac_variant emac_variant_h6 = {
+@@ -260,6 +260,7 @@ static const struct emac_variant emac_variant_h6 = {
  #define EMAC_RX_JUMBO_FRM_EN		BIT(29)
  #define EMAC_RX_DO_CRC BIT(27)
  #define EMAC_RX_FLOW_CTL_EN             BIT(16)
@@ -25,7 +25,7 @@ index c7e28fe..9045a7a 100644
  
  /* Used in TX_CTL0 */
  #define EMAC_TX_TRANSMITTER_EN  BIT(31)
-@@ -934,9 +935,9 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+@@ -905,9 +906,9 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
  
  	v = readl(ioaddr + EMAC_RX_CTL0);
  	if (fc & FLOW_RX)
@@ -36,7 +36,7 @@ index c7e28fe..9045a7a 100644
 +		v &= ~(EMAC_RX_FLOW_CTL_EN | EMAC_RX_PAUSE_FRM_MD);
  	writel(v, ioaddr + EMAC_RX_CTL0);
  
- 	/* TX_FLOW_CTL must not be written while a pause frame is sent */
+ 	txv &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
 -- 
 2.55.0
 
