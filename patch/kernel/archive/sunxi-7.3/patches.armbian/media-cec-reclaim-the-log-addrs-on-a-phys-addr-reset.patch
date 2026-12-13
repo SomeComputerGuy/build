@@ -1,4 +1,4 @@
-From 0cbbfb6d932263177281d9e15745b504281baafb Mon Sep 17 00:00:00 2001
+From da50e7beb87380013a5b21c37e645c6eb240c7c2 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 23:24:23 +0000
 Subject: [PATCH] media: cec: reclaim the log addrs on a phys addr reset
@@ -11,17 +11,69 @@ adapter stayed unconfigured until the address changed. Re-claim
 the log addrs on a same-address reset when unconfigured, and ask
 for a reconfigure while a claim is still running.
 
+Clear is_claiming_log_addrs in the config thread before it completes
+the waiter, not in the waiter after it retakes adap->lock: a caller
+queued on the lock could otherwise see claiming set with configuring
+clear and hit the WARN_ON in cec_claim_log_addrs(), losing the retry.
+Also honour must_reconfigure in the backup-address loop, as the
+first-address path already does, so a same-address reset during a
+backup poll reconfigures instead of unconfiguring.
+
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/media/cec/core/cec-adap.c | 10 +++++++++-
- 1 file changed, 9 insertions(+), 1 deletion(-)
+ drivers/media/cec/core/cec-adap.c | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/media/cec/core/cec-adap.c b/drivers/media/cec/core/cec-adap.c
-index ee8a200b9..709889daf 100644
+index ee8a200..6566152 100644
 --- a/drivers/media/cec/core/cec-adap.c
 +++ b/drivers/media/cec/core/cec-adap.c
-@@ -1732,8 +1732,16 @@ void __cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block)
+@@ -1541,6 +1541,13 @@ reconfigure:
+ 				continue;
+ 
+ 			err = cec_config_log_addr(adap, i, la_list[j]);
++
++			if (adap->must_reconfigure) {
++				adap->must_reconfigure = false;
++				las->log_addr_mask = 0;
++				goto reconfigure;
++			}
++
+ 			if (err == 0) /* LA is in use */
+ 				continue;
+ 			if (err < 0)
+@@ -1614,6 +1621,7 @@ configured:
+ 		}
+ 	}
+ 	adap->kthread_config = NULL;
++	adap->is_claiming_log_addrs = false;
+ 	complete(&adap->config_completion);
+ 	mutex_unlock(&adap->lock);
+ 	call_void_op(adap, configured);
+@@ -1628,6 +1636,7 @@ unconfigure:
+ 	adap->is_configuring = false;
+ 	adap->must_reconfigure = false;
+ 	adap->kthread_config = NULL;
++	adap->is_claiming_log_addrs = false;
+ 	complete(&adap->config_completion);
+ 	mutex_unlock(&adap->lock);
+ 	return 0;
+@@ -1656,12 +1665,12 @@ static void cec_claim_log_addrs(struct cec_adapter *adap, bool block)
+ 	if (IS_ERR(adap->kthread_config)) {
+ 		adap->kthread_config = NULL;
+ 		adap->is_configuring = false;
++		adap->is_claiming_log_addrs = false;
+ 	} else if (block) {
+ 		mutex_unlock(&adap->lock);
+ 		wait_for_completion(&adap->config_completion);
+ 		mutex_lock(&adap->lock);
+ 	}
+-	adap->is_claiming_log_addrs = false;
+ }
+ 
+ /*
+@@ -1732,8 +1741,16 @@ void __cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block)
  	bool becomes_invalid = phys_addr == CEC_PHYS_ADDR_INVALID;
  	bool is_invalid = adap->phys_addr == CEC_PHYS_ADDR_INVALID;
  
