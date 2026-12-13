@@ -47,7 +47,7 @@ index b56d587..e3873ac 100644
  		    st->color_encoding != first->color_encoding ||
 -		    st->color_range != first->color_range)
 +		    st->color_range != first->color_range ||
-+		    (f->is_yuv && !f->has_alpha && st->alpha != first->alpha))
++		    (f->is_yuv && !f->has_alpha && st->alpha >> 8 != first->alpha >> 8))
  			goto reject;
  
  		ox = (u64)dx * sw / dw;
