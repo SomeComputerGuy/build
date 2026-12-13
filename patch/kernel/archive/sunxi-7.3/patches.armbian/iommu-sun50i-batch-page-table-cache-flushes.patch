@@ -13,9 +13,13 @@ at 60.0 flips/s with no missed vblanks.
 Only write the entries in .map_pages/.unmap_pages and clean the
 covered entries in .iotlb_sync_map (after a map) and .iotlb_sync
 (after an unmap), which the core calls before the mapping can be
-used. With a flush queue the core defers unmaps to
-.flush_iotlb_all without a range, so clean every page table there
-instead. New page tables are still flushed when installed.
+used. .iotlb_sync_map also invalidates the walk cache for every
+covered page table, not just the ends of the range. .unmap_pages
+records the page table it cleared and .iotlb_sync cleans only
+those. A queued gather (flush queue) gets no .iotlb_sync, so
+.unmap_pages cleans its entry itself in that case and
+.flush_iotlb_all stays a TLB-only flush. New page tables are
+still flushed when installed.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
@@ -25,7 +29,25 @@ This patch was developed with the help of an AI assistant (Claude);
 I have reviewed and tested it.
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -336,6 +336,45 @@
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2016-2018, Allwinner Technology CO., LTD.
+ // Copyright (C) 2019-2020, Cerno
+ 
++#include <linux/bitmap.h>
+ #include <linux/bitfield.h>
+ #include <linux/bug.h>
+ #include <linux/clk.h>
+@@ -143,6 +144,9 @@
+ 	u32 *dt;
+ 	dma_addr_t dt_dma;
+ 
++	/* Page tables with PTEs cleared since the last .iotlb_sync */
++	DECLARE_BITMAP(dirty_pt, NUM_DT_ENTRIES);
++
+ 	struct sun50i_iommu *iommu;
+ };
+ 
+@@ -336,6 +340,45 @@
  	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
  }
  
@@ -71,16 +93,42 @@ I have reviewed and tested it.
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -431,6 +470,8 @@
+@@ -372,6 +415,8 @@
+ static void sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
+ 				   unsigned long iova, size_t size)
+ {
++	unsigned int idx;
++
+ 	assert_spin_locked(&iommu->iommu_lock);
+ 
+ 	iommu_write(iommu, IOMMU_AUTO_GATING_REG, 0);
+@@ -382,12 +427,9 @@
+ 		sun50i_iommu_zap_iova(iommu, iova + size);
+ 		sun50i_iommu_zap_iova(iommu, iova + size + SPAGE_SIZE);
+ 	}
+-	sun50i_iommu_zap_ptw_cache(iommu, iova);
+-	sun50i_iommu_zap_ptw_cache(iommu, iova + SZ_1M);
+-	if (size > SZ_1M) {
+-		sun50i_iommu_zap_ptw_cache(iommu, iova + size);
+-		sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M);
+-	}
++	for (idx = sun50i_iova_get_dte_index(iova);
++	     idx <= sun50i_iova_get_dte_index(iova + size - 1); idx++)
++		sun50i_iommu_zap_ptw_cache(iommu, idx * SZ_1M);
+ 
+ 	iommu_write(iommu, IOMMU_AUTO_GATING_REG, IOMMU_AUTO_GATING_ENABLE);
+ }
+@@ -431,6 +473,9 @@
  	if (!iommu)
  		return;
  
-+	sun50i_iommu_sync_pt_range(sun50i_domain, 0, (size_t)-1);
++	if (iommu->domain != domain)
++		return;
 +
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_flush_all_tlb(iommu);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -443,6 +484,7 @@
+@@ -443,6 +488,7 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -88,7 +136,7 @@ I have reviewed and tested it.
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,7 +495,15 @@
+@@ -453,7 +499,26 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -96,16 +144,27 @@ I have reviewed and tested it.
 +	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
 +	struct sun50i_iommu *iommu = sun50i_domain->iommu;
 +	unsigned long flags;
++	unsigned int idx;
 +
-+	sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
-+				   gather->end - gather->start + 1);
++	for_each_set_bit(idx, sun50i_domain->dirty_pt, NUM_DT_ENTRIES) {
++		u32 dte;
++		u32 *pt;
++
++		if (!test_and_clear_bit(idx, sun50i_domain->dirty_pt))
++			continue;
++		dte = sun50i_domain->dt[idx];
++		if (!sun50i_dte_is_pt_valid(dte))
++			continue;
++		pt = phys_to_virt(sun50i_dte_get_pt_address(dte));
++		sun50i_table_flush(sun50i_domain, pt, NUM_PT_ENTRIES);
++	}
 +	spin_lock_irqsave(&iommu->iommu_lock, flags);
 +	sun50i_iommu_flush_all_tlb(iommu);
 +	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
  static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
-@@ -672,7 +722,6 @@
+@@ -672,7 +737,6 @@
  		paddr += SPAGE_SIZE;
  	}
  
@@ -113,12 +172,28 @@ I have reviewed and tested it.
  	*mapped = size;
  
  out:
-@@ -701,7 +750,7 @@
+@@ -701,7 +765,15 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
 -	sun50i_table_flush(sun50i_domain, pte_addr, pages);
++	if (iommu_iotlb_gather_queued(gather)) {
++		sun50i_table_flush(sun50i_domain, pte_addr, pages);
++	} else {
++		for (i = 0; i < pages; i++)
++			set_bit(sun50i_iova_get_dte_index(iova +
++					(unsigned long)i * SPAGE_SIZE),
++				sun50i_domain->dirty_pt);
++	}
 +	iommu_iotlb_gather_add_range(gather, iova, size);
  
  	return size;
  }
+@@ -789,6 +861,7 @@
+ {
+ 	unsigned int i;
+ 
++	bitmap_zero(sun50i_domain->dirty_pt, NUM_DT_ENTRIES);
+ 	for (i = 0; i < NUM_DT_ENTRIES; i++) {
+ 		phys_addr_t pt_phys;
+ 		u32 *page_table;
