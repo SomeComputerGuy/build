@@ -20,18 +20,17 @@ example, a fault in a hole between two BOs prints both neighbours
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 152 +++++++++++++++++++++++++++++++++++++++++---------
- 1 file changed, 125 insertions(+), 27 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 151 +++++++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 124 insertions(+), 27 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index faa62643c..0a128d0e9 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -552,6 +552,20 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
+@@ -552,6 +552,19 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
  	.tlb_flush_walk = mmu_tlb_flush_walk,
  };
  
-+/* Look up the mmu holding an AS number. Called with as_lock held. */
 +static struct panfrost_mmu *
 +panfrost_mmu_from_as_locked(struct panfrost_device *pfdev, int as)
 +{

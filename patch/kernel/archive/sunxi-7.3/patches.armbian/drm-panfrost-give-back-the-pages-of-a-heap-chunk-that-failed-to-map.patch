@@ -21,8 +21,8 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 v4: test result added; no code change.
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 51 ++++++++++++++++++++++++++++++++++++++++++++++----
- 1 file changed, 47 insertions(+), 4 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 50 +++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 46 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index 82e58c5..c9ade97 100644
@@ -70,11 +70,10 @@ index 82e58c5..c9ade97 100644
  	struct sg_table *sgt;
  	struct page **pages;
  
-@@ -665,17 +691,23 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -665,17 +691,22 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  	mapping = bo->base.base.filp->f_mapping;
  	mapping_set_unevictable(mapping);
  
-+	/* The page array range whose folio references this fault takes. */
 +	got_start = page_offset;
 +	got_end = page_offset;
 +

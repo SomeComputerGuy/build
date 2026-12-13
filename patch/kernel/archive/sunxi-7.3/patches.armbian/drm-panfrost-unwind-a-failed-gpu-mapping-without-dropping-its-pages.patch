@@ -21,20 +21,19 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 v4: test result added; no code change.
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 22 +++++++++++++++-------
- 1 file changed, 15 insertions(+), 7 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 21 ++++++++++++++-------
+ 1 file changed, 14 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index 2e43b37..82e58c5 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -437,8 +437,11 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
+@@ -437,8 +437,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
  
  			ret = ops->map_pages(ops, iova, paddr, pgsize, pgcount, prot,
  				       GFP_KERNEL, &mapped);
 -			if (ret)
 +			if (ret) {
-+				/* Unwind the pages this call mapped too. */
 +				total_mapped += mapped;
  				goto err_unmap_pages;
 +			}

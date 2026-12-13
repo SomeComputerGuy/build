@@ -18,8 +18,8 @@ Closes: https://lore.kernel.org/all/sashiko-outbox-210891@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/panfrost/panfrost_job.c | 19 +++++++++++++------
- drivers/gpu/drm/panfrost/panfrost_job.h | 2 ++
- 2 files changed, 15 insertions(+), 6 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.h |  1 +
+ 2 files changed, 14 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
 index 4293eae..79e4c21 100644
@@ -77,11 +77,10 @@ diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/
 index c3f57e4..ad22d07 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.h
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.h
-@@ -36,6 +36,8 @@ struct panfrost_job {
+@@ -36,6 +36,7 @@ struct panfrost_job {
  
  	struct panfrost_engine_usage *engine_usage;
  	bool is_profiled;
-+	/* Holds a reference on the cycle counter */
 +	bool cycle_counter_ref;
  	ktime_t start_time;
  	u64 start_cycles;

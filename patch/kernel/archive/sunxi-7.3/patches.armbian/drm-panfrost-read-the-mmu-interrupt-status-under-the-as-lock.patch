@@ -25,14 +25,14 @@ Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 20 ++++++++++++++++++--
- 1 file changed, 18 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 index a1afe5d14..569b08040 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -886,14 +886,30 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
+@@ -886,14 +886,29 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
  	if (!mmu_read(pfdev, MMU_INT_STAT))
  		return IRQ_NONE;
  
@@ -44,7 +44,6 @@ index a1afe5d14..569b08040 100644
  	return IRQ_WAKE_THREAD;
  }
  
-+/* Return MMU_INT_RAWSTAT filtered by as_faulty_mask, read under as_lock. */
 +static u32 panfrost_mmu_irq_status(struct panfrost_device *pfdev)
 +{
 +	u32 status;

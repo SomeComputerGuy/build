@@ -20,8 +20,8 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-206581@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 24 ++++++++++++++++++++++++
- 1 file changed, 24 insertions(+)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
 index b2735cd..6dfbc33 100644
@@ -64,13 +64,10 @@ index b2735cd..6dfbc33 100644
  
  	/* Wait at most 10ms for soft-stops to complete */
  	ret = readl_poll_timeout(pfdev->iomem + JOB_INT_JS_STATE, js_state,
-@@ -718,6 +736,12 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -718,6 +736,9 @@ panfrost_reset(struct panfrost_device *pfdev,
  	 */
  	spin_lock(&pfdev->js->job_lock);
  	for (i = 0; i < NUM_JOB_SLOTS; i++) {
-+		/* Put the evicted jobs back, they are restarted like the
-+		 * others.
-+		 */
 +		if (evicted[i])
 +			pfdev->jobs[i][pfdev->jobs[i][0] ? 1 : 0] = evicted[i];
 +
