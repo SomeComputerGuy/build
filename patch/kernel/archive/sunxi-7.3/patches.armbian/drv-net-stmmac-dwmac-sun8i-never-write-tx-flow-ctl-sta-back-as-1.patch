@@ -10,7 +10,8 @@ to it sends a pause frame (H616 UM 6.5.7), so a flow control update
 during RX load can send one that the RX FIFO did not ask for.
 
 Wait until no pause frame is in transmission and clear the bit in the
-value written.
+value written. If none clears within the poll, return without writing
+either register; the next link_up/ethtool call reapplies the settings.
 
 Fixes: 22fc89783468 ("net: stmmac: dwmac-sun8i: emit pause frames when the RX FIFO fills")
 
@@ -18,10 +19,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 
 diff --git a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-index 5d7be0c..1e7a73a 100644
+index 71007f1..948e907 100644
 --- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun8i.c
-@@ -278,6 +278,7 @@ static const struct emac_variant emac_variant_h6 = {
+@@ -282,6 +282,7 @@ static const struct emac_variant emac_variant_h6 = {
  #define EMAC_TX_FLOW_CTL_EN             BIT(0)
  #define EMAC_TX_FLOW_CTL_ZQP_FRM_EN	BIT(1)
  #define EMAC_TX_FLOW_CTL_PAUSE_TIME	GENMASK(19, 4)
@@ -29,20 +30,38 @@ index 5d7be0c..1e7a73a 100644
  
  /* Used in EMAC_INT_STA */
  #define EMAC_TX_INT             BIT(0)
-@@ -930,9 +931,11 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+@@ -895,7 +896,12 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
+ 				  unsigned int pause_time, u8 tx_cnt)
+ {
+ 	void __iomem *ioaddr = hw->pcsr;
+-	u32 v;
++	u32 v, txv;
++
++	/* TX_FLOW_CTL must not be written while a pause frame is sent */
++	if (readl_poll_timeout(ioaddr + EMAC_TX_FLOW_CTL, txv,
++			       !(txv & EMAC_TX_FLOW_CTL_STA), 10, 10000))
++		return;
+ 
+ 	v = readl(ioaddr + EMAC_RX_CTL0);
+ 	if (fc & FLOW_RX)
+@@ -904,13 +910,12 @@ static void sun8i_dwmac_flow_ctrl(struct mac_device_info *hw,
  		v &= ~EMAC_RX_FLOW_CTL_EN;
  	writel(v, ioaddr + EMAC_RX_CTL0);
  
 -	v = readl(ioaddr + EMAC_TX_FLOW_CTL);
 -	v &= ~(EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
 -	       EMAC_TX_FLOW_CTL_PAUSE_TIME);
-+	/* TX_FLOW_CTL must not be written while a pause frame is sent */
-+	readl_poll_timeout(ioaddr + EMAC_TX_FLOW_CTL, v,
-+			   !(v & EMAC_TX_FLOW_CTL_STA), 10, 10000);
-+	v &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
-+	       EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME);
++	txv &= ~(EMAC_TX_FLOW_CTL_STA | EMAC_TX_FLOW_CTL_EN |
++		 EMAC_TX_FLOW_CTL_ZQP_FRM_EN | EMAC_TX_FLOW_CTL_PAUSE_TIME);
  	if (fc & FLOW_TX)
- 		v |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
- 		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
+-		v |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
+-		     FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
+-	writel(v, ioaddr + EMAC_TX_FLOW_CTL);
++		txv |= EMAC_TX_FLOW_CTL_EN | EMAC_TX_FLOW_CTL_ZQP_FRM_EN |
++		       FIELD_PREP(EMAC_TX_FLOW_CTL_PAUSE_TIME, pause_time);
++	writel(txv, ioaddr + EMAC_TX_FLOW_CTL);
+ }
+ 
+ /* Search in mdio-mux node for internal PHY node and get its clk/reset */
 -- 
 Armbian
