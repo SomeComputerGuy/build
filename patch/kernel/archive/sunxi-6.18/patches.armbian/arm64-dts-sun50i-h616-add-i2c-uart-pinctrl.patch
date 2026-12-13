@@ -108,25 +108,25 @@ index 111111111111..222222222222 100644
 +			/omit-if-no-ref/
 +			uart3_pi_pins: uart3-pi-pins {
 +				pins = "PI9", "PI10";
-+				function = "uart2";
++				function = "uart3";
 +			};
 +
 +			/omit-if-no-ref/
 +			uart3_pi_rts_cts_pins: uart3-pi-rts-cts-pins {
 +				pins = "PI11", "PI12";
-+				function = "uart2";
++				function = "uart3";
 +			};
 +
 +			/omit-if-no-ref/
 +			uart4_pi_pins: uart4-pi-pins {
 +				pins = "PI13", "PI14";
-+				function = "uart2";
++				function = "uart4";
 +			};
 +
 +			/omit-if-no-ref/
 +			uart4_pi_rts_cts_pins: uart4-pi-rts-cts-pins {
 +				pins = "PI15", "PI16";
-+				function = "uart2";
++				function = "uart4";
 +			};
 +
 +			/omit-if-no-ref/
