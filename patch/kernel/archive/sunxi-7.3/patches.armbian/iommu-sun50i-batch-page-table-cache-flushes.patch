@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Sat, 12 Dec 2026 02:24:06 +0000
-Subject: [PATCH] iommu/sun50i: Batch page-table cache flushes into the sync
- calls
+Subject: [PATCH] iommu/sun50i: Batch page-table cache flushes into the sync calls
 
 Page flips at 3840x2160@60 run at 36.9 flips/s instead of 60 on
 H616: the driver maps one PTE per .map_pages call, so importing a
@@ -13,14 +12,19 @@ at 60.0 flips/s with no missed vblanks.
 
 Only write the entries in .map_pages/.unmap_pages and clean the
 covered entries in .iotlb_sync_map (after a map) and .iotlb_sync
-(after an unmap, over the gather range), which the core calls
-before the range is used again. .iotlb_sync_map also invalidates
-the walk cache for every covered page table, not just the ends of
-the range. Queued gathers get no .iotlb_sync since
-.flush_iotlb_all runs from the flush-queue timer path, so clean
-the entry in .unmap_pages when gather->queued is set and keep
-.flush_iotlb_all a register-only TLB flush. New page tables are
-still flushed when installed.
+(after an unmap), which the core calls before the mapping can be
+used. .iotlb_sync_map also invalidates the walk cache for every
+covered page table, not just the ends of the range. .unmap_pages
+records the page table it cleared (dirty bit + PT address) instead
+of cleaning that entry. .iotlb_sync cleans the recorded page
+tables covered by the gather, and .flush_iotlb_all, which queued
+gathers and iommu_unmap_fast() callers flushing externally rely
+on, drains all recorded page tables before the TLB flush,
+with one dma_sync per page table (each is its
+own PT_SIZE dma_map_single() mapping). Recording
+the address at unmap time keeps .flush_iotlb_all from walking dt[]
+while detach frees page tables. New page tables are still
+flushed when installed.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
@@ -28,17 +32,59 @@ Tested on an Orange Pi Zero2 (H616): 3840x2160@60 page flips
 36.9/s -> 60.0/s, 3601 flips, 0 missed.
 This patch was developed with the help of an AI assistant (Claude);
 I have reviewed and tested it.
+
 ---
- drivers/iommu/sun50i-iommu.c | 86 ++++++++++++++++++++++++++++++++----
- 1 file changed, 77 insertions(+), 9 deletions(-)
+ drivers/iommu/sun50i-iommu.c | 180 ++--
+ 1 file changed, 166 insertions(+), 14 deletions(-)
 
 diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -336,6 +336,45 @@
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2016-2018, Allwinner Technology CO., LTD.
+ // Copyright (C) 2019-2020, Cerno
+ 
++#include <linux/bitmap.h>
+ #include <linux/bitfield.h>
+ #include <linux/bug.h>
+ #include <linux/clk.h>
+@@ -138,6 +139,13 @@
+ 	u32 *dt;
+ 	dma_addr_t dt_dma;
+ 
++	/*
++	 * Page tables with PTEs cleared since the last clean: dirty_pt
++	 * bits, with the PT address recorded per DTE in dirty_pt_phys.
++	 */
++	DECLARE_BITMAP(dirty_pt, NUM_DT_ENTRIES);
++	u32 dirty_pt_phys[NUM_DT_ENTRIES];
++
+ 	struct sun50i_iommu *iommu;
+ };
+ 
+@@ -321,16 +329,60 @@
+ 	return page | flags | SUN50I_PTE_PAGE_VALID;
+ }
+ 
+-static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
+-			       void *vaddr, unsigned int count)
++static void sun50i_table_flush_phys(struct sun50i_iommu_domain *sun50i_domain,
++				    dma_addr_t dma, size_t size)
+ {
+ 	struct sun50i_iommu *iommu = sun50i_domain->iommu;
+-	dma_addr_t dma = virt_to_phys(vaddr);
+-	size_t size = count * PT_ENTRY_SIZE;
+ 
  	dma_sync_single_for_device(iommu->dev, dma, size, DMA_TO_DEVICE);
  }
  
++static void sun50i_table_flush(struct sun50i_iommu_domain *sun50i_domain,
++			       void *vaddr, unsigned int count)
++{
++	sun50i_table_flush_phys(sun50i_domain, virt_to_phys(vaddr),
++				count * PT_ENTRY_SIZE);
++}
++
 +/*
 + * The core calls .iotlb_sync_map after a map and .iotlb_sync after an
 + * unmap, before the range is used.
@@ -81,7 +127,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -372,6 +411,8 @@
+@@ -367,6 +419,8 @@
  static void sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
  				   unsigned long iova, size_t size)
  {
@@ -90,7 +136,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	assert_spin_locked(&iommu->iommu_lock);
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, 0);
-@@ -382,11 +423,10 @@
+@@ -377,11 +431,10 @@
  		sun50i_iommu_zap_iova(iommu, iova + size);
  		sun50i_iommu_zap_iova(iommu, iova + size + SPAGE_SIZE);
  	}
@@ -106,9 +152,70 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	}
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, IOMMU_AUTO_GATING_ENABLE);
-@@ -432,7 +472,9 @@
+@@ -414,6 +467,49 @@
+ 	return ret;
+ }
+ 
++/*
++ * Clean the page tables .unmap_pages cleared since the last clean, for
++ * DTE indices in [first, last]. .unmap_pages records each PT address
++ * with its dirty bit, so this never walks dt[]: on the flush-queue
++ * path it runs from the FQ timer or under the FQ lock, where detach
++ * may free PTs. Each PT is a separate dma_map_single() mapping, so
++ * clean it with one dma_sync_single_for_device().
++ *
++ * Only the thread that takes a dirty bit cleans that PT. The
++ * synchronisation is the flag pattern in .unmap_pages: the PTE clear
++ * is published by WRITE_ONCE(dirty_pt_phys) + smp_wmb() + set_bit(),
++ * and taking the bit with test_and_clear_bit() (an atomic RMW on the
++ * same word) + smp_rmb() before READ_ONCE(dirty_pt_phys) orders the
++ * dma_sync after the clear it publishes. A second clear of the same
++ * PT racing this clean re-sets the bit after it was taken here, so a
++ * later clean covers it; a clear that set the bit before it was taken
++ * is covered by this clean's whole-PT dma_sync. PT addresses are
++ * stable while the domain is attached, and detach zeroes the
++ * recorded addresses and takes the bits before freeing PTs, so a
++ * racing clean that has not taken its bit yet reads 0 and skips it
++ * instead of walking freed tables.
++ */
++static void sun50i_iommu_clean_dirty_pt(struct sun50i_iommu_domain *sun50i_domain,
++					unsigned int first, unsigned int last)
++{
++	unsigned int idx;
++
++	for_each_set_bit_from(idx, sun50i_domain->dirty_pt, first) {
++		phys_addr_t pt_phys;
++
++		if (idx > last)
++			break;
++		if (!test_and_clear_bit(idx, sun50i_domain->dirty_pt))
++			continue;
++		/* Pair with the smp_wmb() before set_bit() in .unmap_pages */
++		smp_rmb();
++		pt_phys = READ_ONCE(sun50i_domain->dirty_pt_phys[idx]);
++		if (!pt_phys)
++			continue;
++		sun50i_table_flush_phys(sun50i_domain, pt_phys, PT_SIZE);
++	}
++}
++
+ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
+ {
+ 	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
+@@ -431,8 +527,20 @@
+ 	if (!iommu)
  		return;
  
++	/*
++	 * Queued gathers get no .iotlb_sync; the FQ core calls this
++	 * before freeing their IOVAs, so clean the recorded dirty PTs
++	 * here. Only the PTs .unmap_pages cleared are synced, never
++	 * the whole address space. Callers of iommu_unmap_fast() that
++	 * flush externally through iommu_flush_iotlb_all() get the
++	 * same drain before the TLB flush.
++	 */
++	sun50i_iommu_clean_dirty_pt(sun50i_domain, 0, NUM_DT_ENTRIES - 1);
++
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
 -	sun50i_iommu_flush_all_tlb(iommu);
 +	/* Registers belong to the current domain and may be powered down */
@@ -117,7 +224,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
-@@ -443,6 +485,9 @@
+@@ -443,6 +551,9 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -127,7 +234,7 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,7 +498,24 @@
+@@ -453,7 +564,27 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -139,21 +246,24 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
 +	if (!iommu)
 +		return;
 +	/*
-+	 * Clean the entries .unmap_pages cleared in the gather range.
-+	 * The gather is a hull, so this may clean entries inside it
-+	 * that were not cleared; interior page tables are cleaned
-+	 * whole, edges entry-precise.
++	 * Clean only the recorded PTs the gather covers. The gather
++	 * is a hull, so untouched PTs inside it are skipped (they
++	 * have no dirty bit) and bits outside it stay set for a
++	 * later sync. A PT is cleaned whole: its bit may also cover
++	 * earlier deferred clears outside this gather, which a
++	 * partial clean would leave stale in RAM.
 +	 */
 +	if (gather->start < gather->end)
-+		sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
-+					   gather->end - gather->start + 1);
++		sun50i_iommu_clean_dirty_pt(sun50i_domain,
++					    sun50i_iova_get_dte_index(gather->start),
++					    sun50i_iova_get_dte_index(gather->end));
 +	spin_lock_irqsave(&iommu->iommu_lock, flags);
 +	sun50i_iommu_flush_all_tlb(iommu);
 +	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
  static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
-@@ -672,7 +734,6 @@
+@@ -667,7 +798,6 @@
  		paddr += SPAGE_SIZE;
  	}
  
@@ -161,20 +271,55 @@ diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
  	*mapped = size;
  
  out:
-@@ -701,7 +762,15 @@
+@@ -679,12 +809,14 @@
+ {
+ 	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
+ 	phys_addr_t pt_phys;
++	unsigned int idx;
+ 	u32 dte, pages, i;
+ 	u32 *pte_addr;
+ 
+ 	pages = size / SPAGE_SIZE;
+ 
+-	dte = sun50i_domain->dt[sun50i_iova_get_dte_index(iova)];
++	idx = sun50i_iova_get_dte_index(iova);
++	dte = sun50i_domain->dt[idx];
+ 	if (!sun50i_dte_is_pt_valid(dte))
+ 		return 0;
+ 
+@@ -696,7 +828,18 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
 -	sun50i_table_flush(sun50i_domain, pte_addr, pages);
 +	/*
-+	 * Queued gathers get no .iotlb_sync: .flush_iotlb_all runs
-+	 * from the FQ timer or under the flush-queue lock, so clean
-+	 * the entries now. Other gathers are cleaned by .iotlb_sync
-+	 * over the gather range.
++	 * Record the PT for the batched clean in .iotlb_sync or
++	 * .flush_iotlb_all instead of cleaning these entries now. The
++	 * barrier pairs with the cleaner's read barrier, so a flush
++	 * running from the FQ timer on another CPU cannot miss this
++	 * clear when it takes the dirty bit.
 +	 */
-+	if (gather->queued)
-+		sun50i_table_flush(sun50i_domain, pte_addr, pages);
++	WRITE_ONCE(sun50i_domain->dirty_pt_phys[idx], (u32)pt_phys);
++	/* Publish the clear before the dirty bit */
++	smp_wmb();
++	set_bit(idx, sun50i_domain->dirty_pt);
 +	iommu_iotlb_gather_add_range(gather, iova, size);
  
  	return size;
  }
+@@ -784,6 +927,15 @@
+ {
+ 	unsigned int i;
+ 
++	/*
++	 * Drop the deferred-clean records before freeing any PT.
++	 * WRITE_ONCE/test_and_clear_bit() pair with the READ_ONCE/atomic
++	 * accesses in the cleaners, unlike plain bitmap_zero()/memset().
++	 */
++	for (i = 0; i < NUM_DT_ENTRIES; i++) {
++		WRITE_ONCE(sun50i_domain->dirty_pt_phys[i], 0);
++		test_and_clear_bit(i, sun50i_domain->dirty_pt);
++	}
+ 	for (i = 0; i < NUM_DT_ENTRIES; i++) {
+ 		phys_addr_t pt_phys;
+ 		u32 *page_table;
