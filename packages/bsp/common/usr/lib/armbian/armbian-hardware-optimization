@@ -70,6 +70,8 @@ set_ethernet_irq_and_rps() {
 		sleep 1
 	done
 
+	_neweth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
+	[[ -n $_neweth ]] && _eth=${_neweth##*/}
 	_name=${_irqname:-$_eth}
 	if [[ -n $_name ]]; then
 		for _irq in $(awk -F":" "/${_name}/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
@@ -79,6 +81,8 @@ set_ethernet_irq_and_rps() {
 	fi
 	[[ -n $_eth && -z $_found ]] && echo "armbian-hardware-optimization: no IRQ for ${_eth}, Ethernet IRQ affinity not set" >&2
 
+	_neweth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
+	[[ -n $_neweth ]] && _eth=${_neweth##*/}
 	if [[ -n $_rps && -n $_eth ]]; then
 		echo ${_rps} > /sys/class/net/${_eth}/queues/rx-0/rps_cpus
 		if [[ -n $_flow && $_flow != 0 ]]; then
