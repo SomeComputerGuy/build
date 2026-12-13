@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sun, 13 Dec 2026 14:37:14 +0000
+Date: Sun, 13 Dec 2026 21:41:18 +0000
 Subject: [PATCH] media: sun8i-di: fix use-after-free on unbind with the device
  open
 
@@ -16,21 +16,25 @@ and disables runtime PM, free the IRQ, and only then
 unregister the video device (unregister can run the release
 callback and free dev). Keep base, clocks and reset on devm;
 only the memory (dev, v4l2_dev, m2m_dev) is freed in the
-release callback, as in vim2m. Hold dev_mutex over
-v4l2_m2m_suspend(): it waits on the running ctx locklessly,
-and deinterlace_release() frees that ctx under dev_mutex, so
-an unbind racing close() must not let suspend wait on freed
-memory.
+release callback, as in vim2m. Take v4l2_m2m_suspend() under
+dev_mutex so close() cannot free curr_ctx during the wait.
+Keep dev_mutex held across pm_runtime_force_suspend(), free_irq()
+and video_unregister_device() so an ioctl blocked on the lock cannot
+STREAMON on the suspended hardware before the device is unregistered.
+
+On probe error, free the IRQ before releasing m2m_dev: the IRQ
+handler dereferences m2m_dev, and a video_register_device()
+failure previously released it while the IRQ stayed registered.
 
 Fixes: a4260ea49547 ("media: sun4i: Add H3 deinterlace driver")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- .../media/platform/sunxi/sun8i-di/sun8i-di.c  | 92 ++++++++++++-------
- .../media/platform/sunxi/sun8i-di/sun8i-di.h  |  2 +
- 2 files changed, 63 insertions(+), 31 deletions(-)
+ .../media/platform/sunxi/sun8i-di/sun8i-di.c  | 101 ++++++++++++++++-------
+ .../media/platform/sunxi/sun8i-di/sun8i-di.h  |   2 +
+ 2 files changed, 72 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
-index 65bc426..efba99c 100644
+index 65bc426..4095ba7 100644
 --- a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 +++ b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 @@ -163,8 +163,8 @@ static void deinterlace_device_run(void *priv)
@@ -158,7 +162,7 @@ index 65bc426..efba99c 100644
  	}
  
  	vfd = &dev->vfd;
-@@ -868,9 +890,19 @@ static int deinterlace_probe(struct platform_device *pdev)
+@@ -868,9 +890,26 @@ static int deinterlace_probe(struct platform_device *pdev)
  		 deinterlace_video_device.name);
  	video_set_drvdata(vfd, dev);
  
@@ -174,11 +178,18 @@ index 65bc426..efba99c 100644
  	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
  	if (ret) {
  		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
++		/*
++		 * The IRQ handler dereferences m2m_dev, and free_irq()
++		 * synchronises with it: free the IRQ before releasing.
++		 */
++		free_irq(dev->irq, dev);
++		dev->irq = 0;
 +		v4l2_m2m_release(dev->m2m_dev);
++		dev->m2m_dev = NULL;
  
  		goto err_v4l2;
  	}
-@@ -878,25 +910,18 @@ static int deinterlace_probe(struct platform_device *pdev)
+@@ -878,25 +917,18 @@ static int deinterlace_probe(struct platform_device *pdev)
  	v4l2_info(&dev->v4l2_dev,
  		  "Device registered as /dev/video%d\n", vfd->num);
  
@@ -208,7 +219,7 @@ index 65bc426..efba99c 100644
  
  	return ret;
  }
-@@ -905,11 +930,16 @@ static void deinterlace_remove(struct platform_device *pdev)
+@@ -905,11 +937,18 @@ static void deinterlace_remove(struct platform_device *pdev)
  {
  	struct deinterlace_dev *dev = platform_get_drvdata(pdev);
  
@@ -217,15 +228,17 @@ index 65bc426..efba99c 100644
 -	v4l2_device_unregister(&dev->v4l2_dev);
 -
 +	/*
-+	 * Hold dev_mutex over the wait: deinterlace_release() frees the
-+	 * running ctx under it, and v4l2_m2m_suspend() waits on that ctx.
++	 * Hold dev_mutex until the video device is unregistered:
++	 * deinterlace_release() frees the running ctx under it, which
++	 * v4l2_m2m_suspend() waits on, and an ioctl waiting on the lock
++	 * must not STREAMON on the suspended hardware in between.
 +	 */
 +	mutex_lock(&dev->dev_mutex);
 +	v4l2_m2m_suspend(dev->m2m_dev);
-+	mutex_unlock(&dev->dev_mutex);
  	pm_runtime_force_suspend(&pdev->dev);
 +	free_irq(dev->irq, dev);
 +	video_unregister_device(&dev->vfd);
++	mutex_unlock(&dev->dev_mutex);
  }
  
  static int deinterlace_runtime_resume(struct device *device)
@@ -242,6 +255,3 @@ index 0254251..c0548aa 100644
  };
  
  #endif
--- 
-2.55.0
-
