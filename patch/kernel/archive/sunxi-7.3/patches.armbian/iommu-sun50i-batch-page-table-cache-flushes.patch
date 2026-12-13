@@ -1,8 +1,7 @@
-From ff46702e7de50c78be51812e0e308a808f31c49c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Sat, 12 Dec 2026 02:24:06 +0000
-Subject: [PATCH] iommu/sun50i: Batch page-table cache flushes into the sync
- calls
+Subject: [PATCH] iommu/sun50i: Batch page-table cache flushes into the sync calls
 
 Page flips at 3840x2160@60 run at 36.9 flips/s instead of 60 on
 H616: the driver maps one PTE per .map_pages call, so importing a
@@ -13,22 +12,52 @@ at 60.0 flips/s with no missed vblanks.
 
 Only write the entries in .map_pages/.unmap_pages and clean the
 covered entries in .iotlb_sync_map (after a map) and .iotlb_sync
-(after an unmap, over the gather range), which the core calls
-before the range is used again. .iotlb_sync_map also invalidates
-the walk cache for every covered page table, not just the ends of
-the range. Queued gathers get no .iotlb_sync since
-.flush_iotlb_all runs from the flush-queue timer path, so
-.unmap_pages cleans the range it cleared, once per covered page
-table. New page tables are still flushed when installed.
+(after an unmap), which the core calls before the mapping can be
+used. .iotlb_sync_map also invalidates the walk cache for every
+covered page table, not just the ends of the range. .unmap_pages
+records the page table it cleared (dirty bit + PT address) instead
+of cleaning that entry. .iotlb_sync cleans the recorded page
+tables covered by the gather, and .flush_iotlb_all, which queued
+gathers and iommu_unmap_fast() callers flushing externally rely
+on, drains all recorded page tables before the TLB flush,
+with one dma_sync per page table (each is its
+own PT_SIZE dma_map_single() mapping). Recording
+the address at unmap time keeps .flush_iotlb_all from walking dt[]
+while detach frees page tables. New page tables are still
+flushed when installed.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/iommu/sun50i-iommu.c | 79 
- 1 file changed, 71 insertions(+), 8 deletions(-)
+Tested on an Orange Pi Zero2 (H616): 3840x2160@60 page flips
+36.9/s -> 60.0/s, 3601 flips, 0 missed.
+This patch was developed with the help of an AI assistant (Claude);
+I have reviewed and tested it.
+
+---
+ drivers/iommu/sun50i-iommu.c | 170 ++--
+ 1 file changed, 162 insertions(+), 8 deletions(-)
 
 --- a/drivers/iommu/sun50i-iommu.c
 +++ b/drivers/iommu/sun50i-iommu.c
-@@ -326,16 +326,56 @@
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2016-2018, Allwinner Technology CO., LTD.
+ // Copyright (C) 2019-2020, Cerno
+ 
++#include <linux/bitmap.h>
+ #include <linux/bitfield.h>
+ #include <linux/bug.h>
+ #include <linux/clk.h>
+@@ -143,6 +144,9 @@
+ 	u32 *dt;
+ 	dma_addr_t dt_dma;
+ 
++	DECLARE_BITMAP(dirty_pt, NUM_DT_ENTRIES);
++	u32 dirty_pt_phys[NUM_DT_ENTRIES];
++
+ 	struct sun50i_iommu *iommu;
+ };
+ 
+@@ -326,16 +330,56 @@
  	return page | flags | SUN50I_PTE_PAGE_VALID;
  }
  
@@ -89,7 +118,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static void sun50i_iommu_zap_iova(struct sun50i_iommu *iommu,
  				  unsigned long iova)
  {
-@@ -372,6 +412,8 @@
+@@ -372,6 +416,8 @@
  static void sun50i_iommu_zap_range(struct sun50i_iommu *iommu,
  				   unsigned long iova, size_t size)
  {
@@ -98,7 +127,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	assert_spin_locked(&iommu->iommu_lock);
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, 0);
-@@ -388,6 +430,11 @@
+@@ -388,6 +434,11 @@
  		sun50i_iommu_zap_ptw_cache(iommu, iova + size);
  		sun50i_iommu_zap_ptw_cache(iommu, iova + size + SZ_1M);
  	}
@@ -110,7 +139,58 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  	iommu_write(iommu, IOMMU_AUTO_GATING_REG, IOMMU_AUTO_GATING_ENABLE);
  }
-@@ -443,6 +490,7 @@
+@@ -414,6 +465,37 @@
+ 	return ret;
+ }
+ 
++/*
++ * Never walk dt[] here: this runs from the FQ timer or under the
++ * FQ lock, where detach may free PTs. The dirty bit is published
++ * after the PTE clear (smp_wmb() in .unmap_pages) and taken with
++ * an atomic RMW + smp_rmb(), so the whole-PT dma_sync stays ordered
++ * after the clear it publishes; a racing second clear re-sets the
++ * bit for a later clean. Each PT is a separate dma_map_single()
++ * mapping, so sync it whole. Detach zeroes the recorded addresses
++ * before freeing PTs, so a racing clean skips a freed PT.
++ */
++static void sun50i_iommu_clean_dirty_pt(struct sun50i_iommu_domain *sun50i_domain,
++					unsigned int first, unsigned int last)
++{
++	unsigned int idx;
++
++	for_each_set_bit_from(idx, sun50i_domain->dirty_pt, first) {
++		phys_addr_t pt_phys;
++
++		if (idx > last)
++			break;
++		if (!test_and_clear_bit(idx, sun50i_domain->dirty_pt))
++			continue;
++		/* Pair with the smp_wmb() before set_bit() in .unmap_pages */
++		smp_rmb();
++		pt_phys = READ_ONCE(sun50i_domain->dirty_pt_phys[idx]);
++		if (!pt_phys)
++			continue;
++		sun50i_table_flush_phys(sun50i_domain, pt_phys, PT_SIZE);
++	}
++}
++
+ static void sun50i_iommu_flush_iotlb_all(struct iommu_domain *domain)
+ {
+ 	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
+@@ -431,6 +513,12 @@
+ 	if (!iommu)
+ 		return;
+ 
++	/*
++	 * Queued gathers get no .iotlb_sync; the FQ core calls this
++	 * before freeing their IOVAs, so drain the dirty PTs here.
++	 */
++	sun50i_iommu_clean_dirty_pt(sun50i_domain, 0, NUM_DT_ENTRIES - 1);
++
+ 	spin_lock_irqsave(&iommu->iommu_lock, flags);
+ 	sun50i_iommu_flush_all_tlb(iommu);
+ 	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
+@@ -443,6 +531,7 @@
  	struct sun50i_iommu *iommu = sun50i_domain->iommu;
  	unsigned long flags;
  
@@ -118,7 +198,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	spin_lock_irqsave(&iommu->iommu_lock, flags);
  	sun50i_iommu_zap_range(iommu, iova, size);
  	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
-@@ -453,7 +501,18 @@
+@@ -453,7 +542,24 @@
  static void sun50i_iommu_iotlb_sync(struct iommu_domain *domain,
  				    struct iommu_iotlb_gather *gather)
  {
@@ -129,16 +209,22 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +
 +	if (!iommu)
 +		return;
++	/*
++	 * The gather is a hull; untouched PTs inside it have no dirty
++	 * bit and are skipped. A dirty PT is cleaned whole, as its
++	 * bit may also cover clears outside this gather.
++	 */
 +	if (gather->start < gather->end)
-+		sun50i_iommu_sync_pt_range(sun50i_domain, gather->start,
-+					   gather->end - gather->start + 1);
++		sun50i_iommu_clean_dirty_pt(sun50i_domain,
++					    sun50i_iova_get_dte_index(gather->start),
++					    sun50i_iova_get_dte_index(gather->end));
 +	spin_lock_irqsave(&iommu->iommu_lock, flags);
 +	sun50i_iommu_flush_all_tlb(iommu);
 +	spin_unlock_irqrestore(&iommu->iommu_lock, flags);
  }
  
  static int sun50i_iommu_enable(struct sun50i_iommu *iommu)
-@@ -672,7 +731,6 @@
+@@ -672,7 +778,6 @@
  		paddr += SPAGE_SIZE;
  	}
  
@@ -146,7 +232,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	*mapped = size;
  
  out:
-@@ -684,12 +742,14 @@
+@@ -684,12 +789,14 @@
  {
  	struct sun50i_iommu_domain *sun50i_domain = to_sun50i_domain(domain);
  	phys_addr_t pt_phys;
@@ -162,15 +248,31 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	if (!sun50i_dte_is_pt_valid(dte))
  		return 0;
  
-@@ -701,7 +761,10 @@
+@@ -701,7 +808,11 @@
  			return 0;
  
  	memset(pte_addr, 0, sizeof(*pte_addr) * pages);
 -	sun50i_table_flush(sun50i_domain, pte_addr, pages);
++	WRITE_ONCE(sun50i_domain->dirty_pt_phys[idx], (u32)pt_phys);
++	/* Pairs with the cleaner's smp_rmb() against a missed clear */
++	smp_wmb();
++	set_bit(idx, sun50i_domain->dirty_pt);
 +	iommu_iotlb_gather_add_range(gather, iova, size);
-+	/* Queued gathers get no .iotlb_sync, so clean here. */
-+	if (gather->queued)
-+		sun50i_iommu_sync_pt_range(sun50i_domain, iova, size);
  
  	return size;
  }
+@@ -789,6 +900,14 @@
+ {
+ 	unsigned int i;
+ 
++	/*
++	 * Clear the records before freeing PTs. WRITE_ONCE() and
++	 * test_and_clear_bit() pair with the cleaners' atomic accesses.
++	 */
++	for (i = 0; i < NUM_DT_ENTRIES; i++) {
++		WRITE_ONCE(sun50i_domain->dirty_pt_phys[i], 0);
++		test_and_clear_bit(i, sun50i_domain->dirty_pt);
++	}
+ 	for (i = 0; i < NUM_DT_ENTRIES; i++) {
+ 		phys_addr_t pt_phys;
+ 		u32 *page_table;
