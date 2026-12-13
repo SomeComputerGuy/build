@@ -1,4 +1,4 @@
-From da50e7beb87380013a5b21c37e645c6eb240c7c2 Mon Sep 17 00:00:00 2001
+From 213a7a8cba06dbb5aa5dc596e7b4a37b48448f67 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 23:24:23 +0000
 Subject: [PATCH] media: cec: reclaim the log addrs on a phys addr reset
@@ -11,22 +11,29 @@ adapter stayed unconfigured until the address changed. Re-claim
 the log addrs on a same-address reset when unconfigured, and ask
 for a reconfigure while a claim is still running.
 
-Clear is_claiming_log_addrs in the config thread before it completes
-the waiter, not in the waiter after it retakes adap->lock: a caller
-queued on the lock could otherwise see claiming set with configuring
-clear and hit the WARN_ON in cec_claim_log_addrs(), losing the retry.
-Also honour must_reconfigure in the backup-address loop, as the
-first-address path already does, so a same-address reset during a
-backup poll reconfigures instead of unconfiguring.
+Keep is_claiming_log_addrs set until the blocking claimant retakes
+adap->lock after wait_for_completion(), as upstream did: clearing
+it in the config thread before complete() lets a caller queued on
+the lock init_completion() under a waiter that may still be inside
+wait_for_completion(). Such a caller now records
+must_reclaim_log_addrs and returns; the waiter acts on it once it
+holds the lock again. Also honour must_reconfigure in the
+backup-address loop, as the first-address path already does, so a
+same-address reset during a backup poll reconfigures instead of
+unconfiguring. Unconfigure before setting must_reconfigure on a
+same-address reset, as the changed-address path does, so the
+restart does not poll hardware addresses still programmed, and
+enable the adapter before reclaiming, as S_LOG_ADDRS does.
 
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/media/cec/core/cec-adap.c | 21 +++++++++++++++++++--
- 1 file changed, 19 insertions(+), 2 deletions(-)
+ drivers/media/cec/core/cec-adap.c | 71 +++++++++++++++++++++++++------
+ include/media/cec.h               |  3 ++
+ 2 files changed, 60 insertions(+), 14 deletions(-)
 
 diff --git a/drivers/media/cec/core/cec-adap.c b/drivers/media/cec/core/cec-adap.c
-index ee8a200..6566152 100644
+index ee8a200..1985fb2 100644
 --- a/drivers/media/cec/core/cec-adap.c
 +++ b/drivers/media/cec/core/cec-adap.c
 @@ -1541,6 +1541,13 @@ reconfigure:
@@ -43,37 +50,74 @@ index ee8a200..6566152 100644
  			if (err == 0) /* LA is in use */
  				continue;
  			if (err < 0)
-@@ -1614,6 +1621,7 @@ configured:
- 		}
- 	}
- 	adap->kthread_config = NULL;
-+	adap->is_claiming_log_addrs = false;
- 	complete(&adap->config_completion);
- 	mutex_unlock(&adap->lock);
- 	call_void_op(adap, configured);
-@@ -1628,6 +1636,7 @@ unconfigure:
- 	adap->is_configuring = false;
- 	adap->must_reconfigure = false;
- 	adap->kthread_config = NULL;
-+	adap->is_claiming_log_addrs = false;
- 	complete(&adap->config_completion);
- 	mutex_unlock(&adap->lock);
- 	return 0;
-@@ -1656,12 +1665,12 @@ static void cec_claim_log_addrs(struct cec_adapter *adap, bool block)
- 	if (IS_ERR(adap->kthread_config)) {
- 		adap->kthread_config = NULL;
- 		adap->is_configuring = false;
-+		adap->is_claiming_log_addrs = false;
- 	} else if (block) {
+@@ -1641,27 +1648,53 @@ unconfigure:
+  */
+ static void cec_claim_log_addrs(struct cec_adapter *adap, bool block)
+ {
++	/*
++	 * A blocking claim is finishing: the config thread is done but
++	 * its waiter has not cleared is_claiming_log_addrs yet and may
++	 * still be inside wait_for_completion(). Do not
++	 * init_completion() here; record the request and let that
++	 * waiter reclaim once it holds adap->lock again.
++	 */
++	if (adap->is_claiming_log_addrs && !adap->is_configuring) {
++		adap->must_reclaim_log_addrs = true;
++		return;
++	}
+ 	if (WARN_ON(adap->is_claiming_log_addrs ||
+ 		    adap->is_configuring || adap->is_configured))
+ 		return;
+ 
+-	adap->is_claiming_log_addrs = true;
+-
+-	init_completion(&adap->config_completion);
+-
+-	/* Ready to kick off the thread */
+-	adap->is_configuring = true;
+-	adap->kthread_config = kthread_run(cec_config_thread_func, adap,
+-					   "ceccfg-%s", adap->name);
+-	if (IS_ERR(adap->kthread_config)) {
+-		adap->kthread_config = NULL;
+-		adap->is_configuring = false;
+-	} else if (block) {
++	for (;;) {
++		adap->is_claiming_log_addrs = true;
++		adap->must_reclaim_log_addrs = false;
++
++		init_completion(&adap->config_completion);
++
++		/* Ready to kick off the thread */
++		adap->is_configuring = true;
++		adap->kthread_config = kthread_run(cec_config_thread_func, adap,
++						   "ceccfg-%s", adap->name);
++		if (IS_ERR(adap->kthread_config)) {
++			adap->kthread_config = NULL;
++			adap->is_configuring = false;
++			adap->is_claiming_log_addrs = false;
++			return;
++		}
++		if (!block) {
++			adap->is_claiming_log_addrs = false;
++			return;
++		}
  		mutex_unlock(&adap->lock);
  		wait_for_completion(&adap->config_completion);
  		mutex_lock(&adap->lock);
++		adap->is_claiming_log_addrs = false;
++		if (!adap->must_reclaim_log_addrs || adap->is_configured ||
++		    adap->log_addrs.num_log_addrs == 0 ||
++		    adap->phys_addr == CEC_PHYS_ADDR_INVALID ||
++		    cec_adap_enable(adap)) {
++			adap->must_reclaim_log_addrs = false;
++			return;
++		}
  	}
 -	adap->is_claiming_log_addrs = false;
  }
  
  /*
-@@ -1732,8 +1741,16 @@ void __cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block)
+@@ -1732,8 +1765,18 @@ void __cec_s_phys_addr(struct cec_adapter *adap, u16 phys_addr, bool block)
  	bool becomes_invalid = phys_addr == CEC_PHYS_ADDR_INVALID;
  	bool is_invalid = adap->phys_addr == CEC_PHYS_ADDR_INVALID;
  
@@ -81,16 +125,39 @@ index ee8a200..6566152 100644
 +	if (phys_addr == adap->phys_addr) {
 +		if (!becomes_invalid && !adap->devnode.unregistered &&
 +		    adap->log_addrs.num_log_addrs) {
-+			if (adap->is_configuring)
++			if (adap->is_configuring) {
++				cec_adap_unconfigure(adap);
 +				adap->must_reconfigure = true;
-+			else if (!adap->is_configured)
++			} else if (!adap->is_configured && !cec_adap_enable(adap)) {
 +				cec_claim_log_addrs(adap, block);
++			}
 +		}
  		return;
 +	}
  	if (!becomes_invalid && adap->devnode.unregistered)
  		return;
  
+diff --git a/include/media/cec.h b/include/media/cec.h
+index 4c8b095..82ed7d2 100644
+--- a/include/media/cec.h
++++ b/include/media/cec.h
+@@ -189,6 +189,8 @@ struct cec_adap_ops {
+  * @is_claiming_log_addrs:  true if cec_claim_log_addrs() is running
+  * @is_configuring:	the CEC adapter is configuring (i.e. claiming LAs)
+  * @must_reconfigure:	while configuring, the PA changed, so reclaim LAs
++ * @must_reclaim_log_addrs:	a claim was requested while a blocking claim
++ *	was finishing, so reclaim LAs once it has been waited for
+  * @is_configured:	the CEC adapter is configured (i.e. has claimed LAs)
+  * @cec_pin_is_high:	if true then the CEC pin is high. Only used with the
+  *	CEC pin framework.
+@@ -263,6 +265,7 @@ struct cec_adapter {
+ 	bool is_claiming_log_addrs;
+ 	bool is_configuring;
+ 	bool must_reconfigure;
++	bool must_reclaim_log_addrs;
+ 	bool is_configured;
+ 	bool cec_pin_is_high;
+ 	bool adap_controls_phys_addr;
 -- 
 2.55.0
 
