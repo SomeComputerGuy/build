@@ -76,7 +76,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  
  	switch (signal_free_time) {
  	case CEC_SIGNAL_FREE_TIME_RETRY:
-@@ -111,6 +129,29 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
+@@ -111,6 +129,24 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
  		break;
  	}
  
@@ -91,11 +91,6 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
 +		return ret;
 +	}
 +
-+	/*
-+	 * Clear a stale completion latched while the TX irqs were
-+	 * muted, before unmuting, or it would be reported as this
-+	 * frame's result.
-+	 */
 +	dw_hdmi_write(cec, dw_hdmi_read(cec, HDMI_IH_CEC_STAT0) & tx_irqs,
 +		      HDMI_IH_CEC_STAT0);
 +	cec->tx_done = false;
@@ -106,7 +101,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
  	for (i = 0; i < msg->len; i++)
  		dw_hdmi_write(cec, msg->msg[i], HDMI_CEC_TX_DATA0 + i);
  
-@@ -164,8 +205,16 @@ static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
+@@ -164,8 +200,16 @@ static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
  
  	if (cec->tx_done) {
