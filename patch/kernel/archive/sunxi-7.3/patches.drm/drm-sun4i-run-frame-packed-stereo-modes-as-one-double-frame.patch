@@ -30,12 +30,12 @@ Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/sun4i/sun4i_backend.c  |  7 ++++---
- drivers/gpu/drm/sun4i/sun4i_crtc.c     | 40 ++++++++++++++++++++++++++++++++++++++++
- drivers/gpu/drm/sun4i/sun4i_tcon.c     |  6 +++++-
+ drivers/gpu/drm/sun4i/sun4i_crtc.c     | 39 +++++++++++++++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_tcon.c     |  4 +++-
  drivers/gpu/drm/sun4i/sun55i_de.c      |  7 +++++--
  drivers/gpu/drm/sun4i/sun8i_mixer.c    |  7 ++++---
  drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  6 +++++-
- 6 files changed, 63 insertions(+), 10 deletions(-)
+ 6 files changed, 60 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_backend.c b/drivers/gpu/drm/sun4i/sun4i_backend.c
 index ac67e11..9a96b13 100644
@@ -62,11 +62,10 @@ diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_cr
 index a725967..a21616f 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
-@@ -54,6 +54,25 @@ static int sun4i_crtc_atomic_check(struct drm_crtc *crtc,
+@@ -54,6 +54,24 @@ static int sun4i_crtc_atomic_check(struct drm_crtc *crtc,
  	struct sunxi_engine *engine = scrtc->engine;
  	int ret = 0;
  
-+	/* Frame packing: TCON and engine run both views as one frame. */
 +	if ((crtc_state->adjusted_mode.flags & DRM_MODE_FLAG_3D_MASK) ==
 +	    DRM_MODE_FLAG_3D_FRAME_PACKING) {
 +		struct drm_connector *conn;
@@ -121,12 +120,7 @@ diff --git a/drivers/gpu/drm/sun4i/sun4i_tcon.c b/drivers/gpu/drm/sun4i/sun4i_tc
 index b3ddbd6..f7b4476 100644
 --- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
 +++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
-@@ -822,10 +822,14 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
- 	 *
- 	 * To work around this, we will always use vtotal, and
- 	 * multiply by two only if we're not in interlace.
-+	 * Frame packing is the exception: both views are one frame, so use
-+	 * crtc_vtotal there.
+@@ -825,7 +825,9 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
  	 */
  	vtotal = mode->vtotal;
  	if (!(mode->flags & DRM_MODE_FLAG_INTERLACE))

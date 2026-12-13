@@ -21,19 +21,18 @@ timings. Reject frame packing on platforms that do not set it.
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 21 ++++++++++++++++++++-
- include/drm/bridge/dw_hdmi.h              |  6 ++++++
- 2 files changed, 26 insertions(+), 1 deletion(-)
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 20 +++++++++++++++++++-
+ include/drm/bridge/dw_hdmi.h              |  2 ++
+ 2 files changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
 index 0601618..2cd7d39 100644
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
-@@ -2000,6 +2000,18 @@ static void hdmi_config_drm_infoframe(struct dw_hdmi *hdmi,
+@@ -2000,6 +2000,17 @@ static void hdmi_config_drm_infoframe(struct dw_hdmi *hdmi,
  		  HDMI_FC_PACKET_TX_EN_DRM_MASK, HDMI_FC_PACKET_TX_EN);
  }
  
-+/* Frame packing sends both views and the active space as one frame. */
 +static bool dw_hdmi_is_frame_packing(const struct drm_display_mode *mode)
 +{
 +	return (mode->flags & DRM_MODE_FLAG_3D_MASK) ==
@@ -89,14 +88,10 @@ diff --git a/include/drm/bridge/dw_hdmi.h b/include/drm/bridge/dw_hdmi.h
 index 8500dd4..1dfd1bd 100644
 --- a/include/drm/bridge/dw_hdmi.h
 +++ b/include/drm/bridge/dw_hdmi.h
-@@ -138,6 +138,12 @@ struct dw_hdmi_plat_data {
+@@ -138,6 +138,8 @@ struct dw_hdmi_plat_data {
  	bool use_drm_infoframe;
  	bool ycbcr_420_allowed;
  
-+	/*
-+	 * Expose stereo 3D modes. Frame packing needs a CRTC that runs
-+	 * the CRTC_STEREO_DOUBLE timings of the mode.
-+	 */
 +	bool stereo_allowed;
 +
  	/*

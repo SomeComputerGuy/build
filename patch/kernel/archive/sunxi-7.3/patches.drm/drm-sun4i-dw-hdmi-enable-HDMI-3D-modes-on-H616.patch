@@ -12,9 +12,9 @@ the adjusted mode, which carries the doubled frame packing clock.
 Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 29 +++++++++++++++++++++++++----
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 28 ++++++++++++++++++++++++----
  drivers/gpu/drm/sun4i/sun8i_dw_hdmi.h |  1 +
- 2 files changed, 26 insertions(+), 4 deletions(-)
+ 2 files changed, 25 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
 index 5d1938b..98cd468 100644
@@ -29,11 +29,10 @@ index 5d1938b..98cd468 100644
  }
  static const struct drm_encoder_funcs sun8i_dw_hdmi_encoder_funcs = {
  	.destroy = drm_encoder_cleanup,
-@@ -32,12 +32,22 @@ sun8i_dw_hdmi_encoder_helper_funcs = {
+@@ -32,12 +32,21 @@ sun8i_dw_hdmi_encoder_helper_funcs = {
  	.mode_set = sun8i_dw_hdmi_encoder_mode_set,
  };
  
-+/* Frame packing sends both views as one frame, at twice the clock. */
 +static int sun8i_dw_hdmi_mode_clock(const struct drm_display_mode *mode)
 +{
 +	if ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
