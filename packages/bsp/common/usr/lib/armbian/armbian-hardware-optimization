@@ -91,6 +91,26 @@ set_ethernet_irq_and_rps() {
 		fi
 	fi
 
+	# The interface may open after the wait above: NetworkManager and
+	# networkd start after basic.target. Retry in the background;
+	# prepare_board already runs backgrounded.
+	if [[ -z $_found ]]; then
+		(
+			for _i in {1..150}; do
+				sleep 2
+				_neweth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
+				[[ -n $_neweth ]] && _eth=${_neweth##*/}
+				_name=${_irqname:-$_eth}
+				[[ -n $_name ]] && grep -q "$_name" /proc/interrupts || continue
+				for _irq in $(awk -F":" "/${_name}/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
+					echo ${_aff} > /proc/irq/${_irq}/smp_affinity
+					_found=1
+				done
+				[[ -n $_found ]] && break
+			done
+		) &
+	fi
+
 } # set_ethernet_irq_and_rps
 
 prepare_board() {
