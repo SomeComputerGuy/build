@@ -51,7 +51,7 @@ set_ethernet_irq_and_rps() {
 
 	# $1 affinity mask, $2 rps_cpus mask (empty skips RPS), $3 RPS flow
 	# entries (0 skips), $4 IRQ name (empty: use wired interface name)
-	local _aff=$1 _rps=$2 _flow=$3 _irqname=$4 _eth="" _name="" _found="" _i _irq
+	local _aff=$1 _rps=$2 _flow=$3 _irqname=$4 _eth="" _name="" _found="" _neweth="" _i _irq
 
 	# Wait (up to 5s) for the wired interface: the driver may be a module
 	for _i in {1..5}; do
@@ -65,12 +65,9 @@ set_ethernet_irq_and_rps() {
 	# Wait (up to 5s) for the IRQ, requested at interface open. Re-read
 	# the name each iteration: udev may rename eth0 to end0 meanwhile.
 	for _i in {1..5}; do
-		_name=$_irqname
-		if [[ -z $_name ]]; then
-			_eth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
-			_eth=${_eth##*/}
-			_name=$_eth
-		fi
+		_neweth=$(ls -d /sys/class/net/end0 /sys/class/net/eth0 2> /dev/null | head -n1)
+		[[ -n $_neweth ]] && _eth=${_neweth##*/}
+		_name=${_irqname:-$_eth}
 		[[ -n $_name ]] && grep -q "$_name" /proc/interrupts && break
 		sleep 1
 	done
@@ -409,7 +406,6 @@ prepare_board() {
 			[[ -n $_usb2_irq ]] && echo 4 > /proc/irq/${_usb2_irq}/smp_affinity
 			_sunxi_mmc_irq=$(awk -F":" "/sunxi-mmc/ {print \$1}" < /proc/interrupts | sed 's/\ //g' | head -n1)
 			[[ -n $_sunxi_mmc_irq ]] && echo 8 > /proc/irq/${_sunxi_mmc_irq}/smp_affinity
-			# Wait (up to 5s) for end0/eth0: the driver is a module
 			set_ethernet_irq_and_rps 8 7 32768 ""
 			;;
 	esac
