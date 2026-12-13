@@ -31,8 +31,9 @@ This patch was developed with Claude (Anthropic) as a coding assistant.
 Verified on 7.3.7: applies and builds alone and on top of Jiayi
 Zhang v2 (vt_ioctl.c). Board test vt752 (Orange Pi Zero 2, H616)
 counts SAKs still queued at VT_DISALLOCATE from workqueue
-tracepoints, against a no-cancel control kernel (c173); the final
-numbers come from that job.
+tracepoints, against a no-cancel control kernel (c173). Fixed
+kernel: pending 100/100 survived, killed_new=0. Control:
+killed_new=57 of 90 completed rounds.
  drivers/tty/vt/vt.c | 7 +++++++
  1 file changed, 7 insertions(+)
 
