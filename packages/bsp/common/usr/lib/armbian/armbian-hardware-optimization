@@ -274,36 +274,16 @@ prepare_board() {
 			for i in $(awk -F":" "/xhci/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
 				echo 4 > /proc/irq/$i/smp_affinity
 			done
-			# Most boards get eth0 as main ethernet interface name, but Helios64 doesn't, see below
-			_rockchip64_ethernet_interface_name=eth0
-			case ${BOARD_NAME} in
-				"Helios64")
-					for i in $(awk -F":" "/xhci/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
-						echo 10 > /proc/irq/$i/smp_affinity
-					done
-					for i in $(awk -F":" "/ahci/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
-						echo 30 > /proc/irq/$i/smp_affinity
-					done
-					_rockchip64_ethernet_interface_name=end0
-					;;
-				*)
-					;;
-			esac
+			if [[ ${BOARD_NAME} == "Helios64" ]]; then
+				for i in $(awk -F":" "/xhci/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
+					echo 10 > /proc/irq/$i/smp_affinity
+				done
+				for i in $(awk -F":" "/ahci/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
+					echo 30 > /proc/irq/$i/smp_affinity
+				done
+			fi
 
-
-			# Wait (up to 5s) until eth0/end0 brought up
-			for i in {1..5}; do
-				grep -q "$_rockchip64_ethernet_interface_name" /proc/interrupts && break
-				sleep 1
-			done
-
-			for i in $(awk -F":" "/${_rockchip64_ethernet_interface_name}/ {print \$1}" < /proc/interrupts | sed 's/\ //g'); do
-				echo 8 > /proc/irq/$i/smp_affinity
-			done
-
-			echo 7 > /sys/class/net/${_rockchip64_ethernet_interface_name}/queues/rx-0/rps_cpus
-			echo 32768 > /proc/sys/net/core/rps_sock_flow_entries
-			echo 32768 > /sys/class/net/${_rockchip64_ethernet_interface_name}/queues/rx-0/rps_flow_cnt
+			set_ethernet_irq_and_rps 8 7 32768 ""
 			;;
 		rk3399)
 			for i in $(awk -F':' '/gpu/{print $1}' < /proc/interrupts | sed 's/\ //g'); do
