@@ -214,7 +214,7 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
 +	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
 +	unsigned long flags;
 +	unsigned int status, gen;
-+	bool done, current;
++	bool done, same_gen;
 +
 +	dw_hdmi_cec_deliver_rx(cec);
 +
@@ -243,10 +243,10 @@ diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bri
 +					     "timed out waiting for the CEC transmitter to go idle\n");
 +
 +		spin_lock_irqsave(&cec->tx_lock, flags);
-+		current = gen == cec->tx_gen;
++		same_gen = gen == cec->tx_gen;
 +		spin_unlock_irqrestore(&cec->tx_lock, flags);
 +
-+		if (current)
++		if (same_gen)
 +			cec_transmit_attempt_done(adap, status);
  	}
 +
