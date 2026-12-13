@@ -1,39 +1,63 @@
-From 9ebe567cfa5cb650f366d92a7c970aea535b7cb1 Mon Sep 17 00:00:00 2001
+From 37f208e2f887e2b45b8c21e31f213d1386e7defd Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 22:59:24 +0000
+Date: Fri, 11 Dec 2026 09:26:18 +0000
 Subject: [PATCH] spi: don't enter reclaim when mapping a transfer
 
-spi_map_buf_attrs() runs in the SPI pump under the controller
-io_mutex, both in the submitting task and in the pump kthread.
-Its scatterlist allocation used GFP_KERNEL, so direct reclaim
-could be entered while holding io_mutex and the bus lock.
+spi_map_msg() runs in the SPI pump under io_mutex, both in
+the submitting task and in the pump kthread; it allocates the
+dummy TX/RX buffers and, through __spi_map_msg(), the
+scatterlist with GFP_KERNEL, so direct reclaim could be
+entered while holding io_mutex and the bus lock.
 
 Reclaim may need I/O through a queue that is frozen, inverting
 the fs_reclaim -> q_usage_counter(io) order taught in
 blk_alloc_queue() and closing a lockdep cycle against an
 elevator switch, which freezes the queue before taking
-elevator_lock. The MTD block layer reaches this path under its
-dev and nor locks, e.g. from spi-nor probe.
+elevator_lock. The mtdblock request path already runs in a NOIO
+scope (d498b2ddda99), but spi-nor probe does not:
+spi_nor_parse_sfdp() reads SFDP through spi_mem_exec_op(), and
+__spi_map_msg() allocates under io_mutex there, outside any NOIO
+scope. Other spi_sync users reach the same allocation the same way.
 
-Allocate the scatterlist with GFP_NOIO at the allocation site,
-so the guarantee holds for every caller and context, including
-the pump kthread and runtime mtdchar transfers, instead of a
-caller-side NOIO scope. This removes one of the two edges into
-fs_reclaim in the reported cycle; the companion clk patch in
-this series removes the other.
+Allocate the scatterlist and the dummy buffers with GFP_NOIO at
+the allocation sites, so the guarantee holds for every caller
+and context, including the pump kthread and runtime mtdchar
+transfers, instead of relying on callers to enter a NOIO scope.
+dma_map_sgtable() can allocate itself (e.g. iommu_map() with
+GFP_KERNEL on legacy ARM), and a GFP_NOIO flag on the
+scatterlist allocation does not propagate to such nested
+allocations, so run the mapping itself in a NOIO scope. This
+removes one of the two edges into fs_reclaim in the reported
+cycle; the companion clk patch in this series removes the other.
 
 Fixes: 6ad45a27cbe3 ("spi: Make core DMA mapping functions generate scatterlists")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/spi/spi.c | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ drivers/spi/spi.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/spi/spi.c b/drivers/spi/spi.c
-index c0bce20..87f6dca 100644
+index 8a06fb4e309a..c109735d4679 100644
 --- a/drivers/spi/spi.c
 +++ b/drivers/spi/spi.c
-@@ -1349,7 +1349,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
+@@ -29,6 +29,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
+ #include <linux/ptp_clock_kernel.h>
++#include <linux/sched/mm.h>
+ #include <linux/sched/rt.h>
+ #include <linux/slab.h>
+ #include <linux/spi/offload/types.h>
+@@ -1347,6 +1348,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
+ 	void *sg_buf;
+ 	size_t min;
+ 	int i, ret;
++	unsigned int noio_flags;
+ 
+ 	if (vmalloced_buf || kmap_buf) {
+ 		size_t off = offset_in_page(buf);
+@@ -1374,7 +1376,7 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
  		return -EINVAL;
  	}
  
@@ -42,6 +66,34 @@ index c0bce20..87f6dca 100644
  	if (ret != 0)
  		return ret;
  
+@@ -1411,7 +1413,9 @@ static int spi_map_buf_attrs(struct spi_controller *ctlr, struct device *dev,
+ 		sg = sg_next(sg);
+ 	}
+ 
++	noio_flags = memalloc_noio_save();
+ 	ret = dma_map_sgtable(dev, sgt, dir, attrs);
++	memalloc_noio_restore(noio_flags);
+ 	if (ret < 0) {
+ 		sg_free_table(sgt);
+ 		return ret;
+@@ -1633,7 +1637,7 @@ static int spi_map_msg(struct spi_controller *ctlr, struct spi_message *msg)
+ 
+ 		if (max_tx) {
+ 			tmp = krealloc(ctlr->dummy_tx, max_tx,
+-				       GFP_KERNEL | GFP_DMA | __GFP_ZERO);
++				       GFP_NOIO | GFP_DMA | __GFP_ZERO);
+ 			if (!tmp)
+ 				return -ENOMEM;
+ 			ctlr->dummy_tx = tmp;
+@@ -1641,7 +1645,7 @@ static int spi_map_msg(struct spi_controller *ctlr, struct spi_message *msg)
+ 
+ 		if (max_rx) {
+ 			tmp = krealloc(ctlr->dummy_rx, max_rx,
+-				       GFP_KERNEL | GFP_DMA);
++				       GFP_NOIO | GFP_DMA);
+ 			if (!tmp)
+ 				return -ENOMEM;
+ 			ctlr->dummy_rx = tmp;
 -- 
 2.55.0
 

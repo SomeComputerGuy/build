@@ -1,6 +1,6 @@
-From 7faba62e5bdf43106f959b96fcbc2157565df533 Mon Sep 17 00:00:00 2001
+From 8caf7f623ac115a982d2eef5502e3540ec604dea Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Thu, 10 Dec 2026 22:59:38 +0000
+Date: Fri, 11 Dec 2026 09:26:23 +0000
 Subject: [PATCH] clk: allocate notifier entry outside prepare_lock
 
 clk_notifier_register() allocated the clk_notifier and initialized
@@ -31,11 +31,13 @@ freezes the queue before taking elevator_lock:
        ...
        mtdblock_readsect
 
-Search for an existing entry under prepare_lock first and register
-directly on it. Only if there is none, drop the lock, allocate and
-SRCU-initialize the entry, relock and search again, freeing the
-speculative entry after dropping the lock if a registration raced
-in. Mirror this in clk_notifier_unregister(): unlink the entry
+Allocate and SRCU-initialize a speculative entry before taking
+prepare_lock and search the list under the lock; publish the
+speculative entry only if no entry for this clk exists, and free it
+after dropping the lock otherwise. Allocation failure is not fatal
+when an entry already exists. No clk pointer is dereferenced
+outside the lock, so callers need not pin the clk across the
+allocation. Mirror this in clk_notifier_unregister(): unlink the entry
 under prepare_lock once the chain is empty and do the SRCU cleanup
 and kfree after dropping it. Count notifiers only on successful
 registration and unregistration, and unlink a fresh entry when
@@ -49,15 +51,15 @@ Fixes: b2476490ef11 ("clk: introduce the common clock framework")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/clk/clk.c      |  82 ++++++++++++++++++++++---------
- drivers/clk/clk_test.c | 106 ++++++++++++++++++++++++++++++++++++-----
- 2 files changed, 152 insertions(+), 36 deletions(-)
+ drivers/clk/clk.c      |  76 ++++++++++++++++++++----------
+ drivers/clk/clk_test.c | 104 +++++++++++++++++++++++++++++++++++------
+ 2 files changed, 142 insertions(+), 38 deletions(-)
 
 diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
-index d045e8d..04012f1 100644
+index 4d2cc86bfbeb..6a25b3133c10 100644
 --- a/drivers/clk/clk.c
 +++ b/drivers/clk/clk.c
-@@ -4903,8 +4903,8 @@ void __clk_put(struct clk *clk)
+@@ -4904,37 +4904,57 @@ void __clk_put(struct clk *clk)
   */
  int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
  {
@@ -68,13 +70,32 @@ index d045e8d..04012f1 100644
  
  	if (!clk || !nb)
  		return -EINVAL;
-@@ -4912,28 +4912,58 @@ int clk_notifier_register(struct clk *clk, struct notifier_block *nb)
+ 
++	/*
++	 * Allocate and SRCU-initialize a speculative entry before taking
++	 * prepare_lock: both may enter fs reclaim, which must not happen
++	 * under the lock. The entry is published only if no entry for
++	 * this clk exists yet, so an allocation failure is not fatal
++	 * when an entry can be reused.
++	 */
++	cn = kzalloc_obj(*cn);
++	if (cn)
++		srcu_init_notifier_head(&cn->notifier_head);
++
  	clk_prepare_lock();
  
  	/* search the list of notifiers for this clk */
 -	list_for_each_entry(cn, &clk_notifier_list, node)
 -		if (cn->clk == clk)
 -			goto found;
+-
+-	/* if clk wasn't in the notifier list, allocate new clk_notifier */
+-	cn = kzalloc_obj(*cn);
+-	if (!cn)
+-		goto out;
+-
+-	cn->clk = clk;
+-	srcu_init_notifier_head(&cn->notifier_head);
 +	list_for_each_entry(iter, &clk_notifier_list, node) {
 +		if (iter->clk == clk) {
 +			found = iter;
@@ -82,48 +103,21 @@ index d045e8d..04012f1 100644
 +		}
 +	}
  
--	/* if clk wasn't in the notifier list, allocate new clk_notifier */
--	cn = kzalloc_obj(*cn);
--	if (!cn)
--		goto out;
-+	if (!found) {
-+		/*
-+		 * No entry for this clk yet. Drop the lock and allocate
-+		 * and SRCU-initialize the entry: both may enter fs
-+		 * reclaim, which must not happen under prepare_lock.
-+		 * Search again afterwards, as a registration may have
-+		 * raced in.
-+		 */
-+		clk_prepare_unlock();
- 
--	cn->clk = clk;
--	srcu_init_notifier_head(&cn->notifier_head);
-+		cn = kzalloc_obj(*cn);
-+		if (!cn)
-+			return -ENOMEM;
- 
 -	list_add(&cn->node, &clk_notifier_list);
-+		cn->clk = clk;
-+		srcu_init_notifier_head(&cn->notifier_head);
++	if (!found) {
++		if (!cn) {
++			clk_prepare_unlock();
++			return -ENOMEM;
++		}
  
 -found:
 -	ret = srcu_notifier_chain_register(&cn->notifier_head, nb);
-+		clk_prepare_lock();
++		cn->clk = clk;
++		found = cn;
++		list_add(&found->node, &clk_notifier_list);
++	}
  
 -	clk->core->notifier_count++;
-+		list_for_each_entry(iter, &clk_notifier_list, node) {
-+			if (iter->clk == clk) {
-+				found = iter;
-+				break;
-+			}
-+		}
-+
-+		if (!found) {
-+			found = cn;
-+			list_add(&found->node, &clk_notifier_list);
-+		}
-+	}
-+
 +	ret = srcu_notifier_chain_register(&found->notifier_head, nb);
 +	if (!ret)
 +		clk->core->notifier_count++;
@@ -141,7 +135,7 @@ index d045e8d..04012f1 100644
  	return ret;
  }
  EXPORT_SYMBOL_GPL(clk_notifier_register);
-@@ -4951,7 +4981,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
+@@ -4952,7 +4972,7 @@ EXPORT_SYMBOL_GPL(clk_notifier_register);
   */
  int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  {
@@ -150,7 +144,7 @@ index d045e8d..04012f1 100644
  	int ret = -ENOENT;
  
  	if (!clk || !nb)
-@@ -4963,13 +4993,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4964,13 +4984,14 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  		if (cn->clk == clk) {
  			ret = srcu_notifier_chain_unregister(&cn->notifier_head, nb);
  
@@ -171,7 +165,7 @@ index d045e8d..04012f1 100644
  			}
  			break;
  		}
-@@ -4977,6 +5008,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
+@@ -4978,6 +4999,11 @@ int clk_notifier_unregister(struct clk *clk, struct notifier_block *nb)
  
  	clk_prepare_unlock();
  
@@ -184,7 +178,7 @@ index d045e8d..04012f1 100644
  }
  EXPORT_SYMBOL_GPL(clk_notifier_unregister);
 diff --git a/drivers/clk/clk_test.c b/drivers/clk/clk_test.c
-index 21e62d6..a78041b 100644
+index 0505ed357b20..caf945a4f0ff 100644
 --- a/drivers/clk/clk_test.c
 +++ b/drivers/clk/clk_test.c
 @@ -2364,32 +2364,55 @@ struct clk_mux_notifier_ctx {
@@ -238,12 +232,12 @@ index 21e62d6..a78041b 100644
 +	struct clk_mux_notifier_ctx *ctx = container_of(nb,
 +							struct clk_mux_notifier_ctx,
 +							clk_nb);
-+
+ 
 +	clk_mux_notifier_record(&ctx->pre_rate_change,
 +				&ctx->post_rate_change, action, data);
 +	return 0;
 +}
- 
++
 +static int clk_mux_notifier_second_callback(struct notifier_block *nb,
 +					    unsigned long action, void *data)
 +{
@@ -276,7 +270,7 @@ index 21e62d6..a78041b 100644
  	clk_notifier_unregister(clk, &ctx->clk_nb);
  	clk_put(clk);
  
-@@ -2488,8 +2515,61 @@ static void clk_mux_notifier_set_parent_test(struct kunit *test)
+@@ -2488,8 +2515,59 @@ static void clk_mux_notifier_set_parent_test(struct kunit *test)
  	clk_put(clk);
  }
  
@@ -288,8 +282,7 @@ index 21e62d6..a78041b 100644
 +static void clk_mux_notifier_second_set_parent_test(struct kunit *test)
 +{
 +	struct clk_mux_notifier_ctx *ctx = test->priv;
-+	struct clk_hw *hw = &ctx->mux_ctx.hw;
-+	struct clk *clk = clk_hw_get_clk(hw, NULL);
++	struct clk *clk = ctx->clk;
 +	struct clk *new_parent = clk_hw_get_clk(&ctx->mux_ctx.parents_ctx[1].hw, NULL);
 +	struct clk *old_parent = clk_hw_get_clk(&ctx->mux_ctx.parents_ctx[0].hw, NULL);
 +	int ret;
@@ -329,7 +322,6 @@ index 21e62d6..a78041b 100644
 +
 +	clk_put(old_parent);
 +	clk_put(new_parent);
-+	clk_put(clk);
 +}
 +
  static struct kunit_case clk_mux_notifier_test_cases[] = {
