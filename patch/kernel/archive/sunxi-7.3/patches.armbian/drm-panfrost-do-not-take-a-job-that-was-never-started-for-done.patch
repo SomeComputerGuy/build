@@ -65,12 +65,12 @@ index 34ff7cc..7a7aff8 100644
  				done[j][0] = panfrost_dequeue_job(pfdev, j);
  			else
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
-index ef951a9..9128254 100644
+index ad22d07..c30cf01 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.h
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.h
-@@ -37,6 +37,8 @@ struct panfrost_job {
- 	struct panfrost_engine_usage *engine_usage;
+@@ -38,6 +38,8 @@ struct panfrost_job {
  	bool is_profiled;
+ 	/* Holds a reference on the cycle counter */
  	bool cycle_counter_ref;
 +	/* JS_COMMAND_START was written for this submission */
 +	bool started;

@@ -29,10 +29,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 17 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 7fefa81..aa24bbd 100644
+index ba20644..6ef8e27 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -1038,14 +1038,29 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
+@@ -1039,14 +1039,29 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
  	if (!mmu_read(pfdev, MMU_INT_STAT))
  		return IRQ_NONE;
  
@@ -63,7 +63,7 @@ index 7fefa81..aa24bbd 100644
  	int ret;
  
  	while (status) {
-@@ -1113,7 +1128,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -1114,7 +1129,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  
  		/* If we received new MMU interrupts, process them before returning. */
  		if (!status)
