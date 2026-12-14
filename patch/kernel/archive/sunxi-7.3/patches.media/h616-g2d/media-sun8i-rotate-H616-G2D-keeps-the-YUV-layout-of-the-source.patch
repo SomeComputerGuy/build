@@ -38,6 +38,16 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout);
  
  #endif
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
+@@ -112,6 +112,7 @@ struct rotate_variant {
+ 	unsigned int	max_height;
+ 	/* rotation core inside a G2D block, gated by the G2D TOP registers */
+ 	bool		g2d_top;
++	bool		keep_yuv_layout;
+ };
+ 
+ struct rotate_ctx {
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
 @@ -249,7 +249,36 @@ const struct rotate_format *rotate_find_format(u32 pixelformat)
@@ -148,3 +158,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dev->m2m_dev, ctx,
  					    &rotate_queue_init);
+@@ -942,6 +944,7 @@ static const struct rotate_variant sun50i_h616_g2d_variant = {
+ 	.max_width	= 2048,
+ 	.max_height	= 2048,
+ 	.g2d_top	= true,
++	.keep_yuv_layout = true,
+ };
+ 
+ static const struct of_device_id rotate_dt_match[] = {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 5 Nov 2026 12:00:00 +0000
-Subject: iommu: sun50i: Handle the seventh (G2D) master of the H616 IOMMU
+Subject: iommu/sun50i: Handle the seventh (G2D) master of the H616 IOMMU
 
 The H616 IOMMU has seven master ports (H616 user manual v1.0, 3.12.3,
 table 3-8: 0 DE, 1 DI, 2 VE_R, 3 VE, 4-5 reserved, 6 G2D), and every

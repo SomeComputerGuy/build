@@ -15,10 +15,34 @@ Do not offer YUYV, UYVY and YVYU on the G2D.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
-
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
+@@ -20,8 +20,11 @@ struct rotate_format {
+ };
+ 
+ const struct rotate_format *rotate_find_format(u32 pixelformat);
++const struct rotate_format *rotate_find_src_format(u32 pixelformat,
++						   bool no_packed_yuv);
+ u32 rotate_cap_fourcc(const struct rotate_format *fmt, bool keep_layout,
+ 		      u32 rotate);
+-int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout);
++int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout,
++		    bool no_packed_yuv);
+ 
+ #endif
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-rotate.h
+@@ -116,6 +116,7 @@ struct rotate_variant {
+ 	/* rotation core inside a G2D block, gated by the G2D TOP registers */
+ 	bool		g2d_top;
+ 	bool		keep_yuv_layout;
++	bool		no_packed_yuv;
+ };
+ 
+ struct rotate_ctx {
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_formats.c
-@@ -249,6 +249,23 @@
+@@ -249,6 +249,23 @@ const struct rotate_format *rotate_find_format(u32 pixelformat)
  	return NULL;
  }
  
@@ -42,7 +66,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  /*
   * The DE2 core writes every YUV source as planar YUV 4:2:0. The G2D core
   * keeps the plane layout of the source and reduces 4:2:2 to 4:2:0 only
-@@ -278,13 +295,17 @@
+@@ -278,13 +295,17 @@ u32 rotate_cap_fourcc(const struct rotate_format *fmt, bool keep_layout,
  	}
  }
  
@@ -61,24 +85,9 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  		/* not all formats can be used for capture buffers */
  		if (dst && !keep_layout &&
  		    !(rotate_formats[i].flags & ROTATE_FLAG_OUTPUT))
---- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
-+++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i-formats.h
-@@ -20,8 +20,11 @@
- };
- 
- const struct rotate_format *rotate_find_format(u32 pixelformat);
-+const struct rotate_format *rotate_find_src_format(u32 pixelformat,
-+						   bool no_packed_yuv);
- u32 rotate_cap_fourcc(const struct rotate_format *fmt, bool keep_layout,
- 		      u32 rotate);
--int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout);
-+int rotate_enum_fmt(struct v4l2_fmtdesc *f, bool dst, bool keep_layout,
-+		    bool no_packed_yuv);
- 
- #endif
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
-@@ -278,13 +278,17 @@
+@@ -278,13 +278,17 @@ static int rotate_enum_fmt_vid_cap(struct file *file, void *priv,
  {
  	struct rotate_dev *dev = video_drvdata(file);
  
@@ -98,7 +107,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  }
  
  static int rotate_enum_framesizes(struct file *file, void *priv,
-@@ -296,7 +300,8 @@
+@@ -296,7 +300,8 @@ static int rotate_enum_framesizes(struct file *file, void *priv,
  	if (fsize->index != 0)
  		return -EINVAL;
  
@@ -108,7 +117,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	if (!fmt)
  		return -EINVAL;
  
-@@ -372,7 +377,8 @@
+@@ -372,7 +377,8 @@ static int rotate_try_fmt_vid_out(struct file *file, void *priv,
  {
  	struct rotate_dev *dev = video_drvdata(file);
  
@@ -118,3 +127,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  		f->fmt.pix.pixelformat = V4L2_PIX_FMT_ARGB32;
  
  	if (f->fmt.pix.width < ROTATE_MIN_WIDTH)
+@@ -1012,6 +1018,7 @@ static const struct rotate_variant sun50i_h616_g2d_variant = {
+ 	.max_height	= 2048,
+ 	.g2d_top	= true,
+ 	.keep_yuv_layout = true,
++	.no_packed_yuv	= true,
+ };
+ 
+ static const struct of_device_id rotate_dt_match[] = {

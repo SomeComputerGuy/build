@@ -3,11 +3,8 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 6 Nov 2026 12:00:00 +0000
 Subject: arm64: dts: allwinner: h616: Add the G2D node
 
-Add the G2D 2D graphics engine at 0x01480000 (H616 user manual v1.0,
-memory map and interrupt 122 = GIC SPI 90) with its bus, module and
-MBUS clocks, the bus reset and IOMMU master 6 (table 3-8). The driver
-sets the module clock rate itself.
-
+Add the G2D 2D graphics engine at 0x01480000 (interrupt 122 = GIC SPI 90)
+with its bus, module and MBUS clocks, the bus reset and IOMMU master 6.
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---

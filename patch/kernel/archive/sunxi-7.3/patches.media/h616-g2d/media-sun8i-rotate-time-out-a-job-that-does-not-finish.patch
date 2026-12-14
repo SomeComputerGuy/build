@@ -14,6 +14,9 @@ the IRQ check the finish flag first, so a spurious interrupt cannot
 disarm the watchdog; if cancelling fails, the watchdog already
 finished the job, so clear the flag and return IRQ_HANDLED.
 
+Synchronise the IRQ handler after the reset, so a handler that
+read the finish flag for the timed-out job cannot finish the next one.
+
 Assisted-by: LLM
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
@@ -27,7 +30,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  
  #define ROTATE_NAME		"sun8i-rotate"
  
-@@ -108,6 +109,8 @@
+@@ -107,6 +108,8 @@
  #define ROTATE_MAX_WIDTH	4096U
  #define ROTATE_MAX_HEIGHT	4096U
  
@@ -47,7 +50,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  #endif
 --- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
 +++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
-@@ -38,6 +38,17 @@ static inline void rotate_set_bits(struct rotate_dev *dev, u32 reg, u32 bits)
+@@ -38,6 +38,16 @@ static inline void rotate_set_bits(struct rotate_dev *dev, u32 reg, u32 bits)
  	writel(readl(dev->base + reg) | bits, dev->base + reg);
  }
  
@@ -56,7 +59,6 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +	if (!dev->top)
 +		return;
 +
-+	/* clock and release the rotation engine, as the G2D BSP does */
 +	writel(ROTATE_G2D_TOP_ROT, dev->top + ROTATE_G2D_TOP_SCLK_GATE);
 +	writel(ROTATE_G2D_TOP_ROT, dev->top + ROTATE_G2D_TOP_HCLK_GATE);
 +	writel(ROTATE_G2D_TOP_ROT, dev->top + ROTATE_G2D_TOP_AHB_RESET);
@@ -65,7 +67,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static void rotate_calc_addr_pitch(dma_addr_t buffer,
  				   u32 bytesperline, u32 height,
  				   const struct rotate_format *fmt,
-@@ -143,10 +154,36 @@ static void rotate_device_run(void *priv)
+@@ -138,10 +148,37 @@ static void rotate_device_run(void *priv)
  	rotate_write(dev, ROTATE_OUT_ADDRH1, 0);
  	rotate_write(dev, ROTATE_OUT_ADDRH2, 0);
  
@@ -94,6 +96,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 +
 +	reset_control_reset(dev->rstc);
 +	rotate_g2d_top_enable(dev);
++	synchronize_irq(dev->irq);
 +
 +	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->fh.m2m_ctx,
 +					 VB2_BUF_STATE_ERROR);
@@ -102,7 +105,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  static irqreturn_t rotate_irq(int irq, void *data)
  {
  	struct vb2_v4l2_buffer *buffer;
-@@ -154,16 +191,26 @@ static irqreturn_t rotate_irq(int irq, void *data)
+@@ -149,6 +186,20 @@ static irqreturn_t rotate_irq(int irq, void *data)
  	struct rotate_ctx *ctx;
  	unsigned int val;
  
@@ -123,17 +126,18 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	ctx = v4l2_m2m_get_curr_priv(dev->m2m_dev);
  	if (!ctx) {
  		v4l2_err(&dev->v4l2_dev,
- 			 "Instance released before the end of transaction\n");
+@@ -156,10 +207,6 @@ static irqreturn_t rotate_irq(int irq, void *data)
  		return IRQ_NONE;
  	}
--
+ 
 -	val = rotate_read(dev, ROTATE_INT);
 -	if (!(val & ROTATE_INT_FINISH_IRQ))
 -		return IRQ_NONE;
- 
+-
  	/* clear flag and disable irq */
  	rotate_write(dev, ROTATE_INT, ROTATE_INT_FINISH_IRQ);
-@@ -779,6 +826,8 @@ static int rotate_probe(struct platform_device *pdev)
+ 
+@@ -775,6 +822,8 @@ static int rotate_probe(struct platform_device *pdev)
  	if (!dev->variant)
  		return -EINVAL;
  
@@ -142,7 +146,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	irq = platform_get_irq(pdev, 0);
  	if (irq <= 0)
  		return irq;
-@@ -882,6 +931,7 @@ static void rotate_remove(struct platform_device *pdev)
+@@ -878,6 +927,7 @@ static void rotate_remove(struct platform_device *pdev)
  {
  	struct rotate_dev *dev = platform_get_drvdata(pdev);
  
@@ -150,7 +154,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  	v4l2_m2m_release(dev->m2m_dev);
  	video_unregister_device(&dev->vfd);
  	v4l2_device_unregister(&dev->v4l2_dev);
-@@ -922,12 +972,7 @@ static int rotate_runtime_resume(struct device *device)
+@@ -918,12 +968,7 @@ static int rotate_runtime_resume(struct device *device)
  		goto err_mbus_clk;
  	}
  
