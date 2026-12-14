@@ -1,0 +1,56 @@
+From 8ee416f3ae4df59f51b444c4d11e1f5347aa63e8 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 14 Dec 2026 06:48:47 +0000
+Subject: [PATCH] drm/sun4i: reject modes whose horizontal timings overflow the
+ TCON fields
+
+sun4i_crtc_mode_valid() bounds the TCON size and V_TOTAL fields but not
+the horizontal timing fields. The TCON masks H_TOTAL to 13 bits,
+H_BACKPORCH to 12 bits and, on TCON1, H_SYNC to 10 bits when programming
+a mode, so a custom modeline overflowing any of them ran with truncated
+timings.
+
+TCON1 halves the horizontal timings for YUV420 output, so the programmed
+values never exceed the mode values. Checking the mode values against
+the narrowest fields covers TCON0 and TCON1 with either divisor;
+mode_valid() runs before the output format is negotiated, so the
+divisor is not known here.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_crtc.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/gpu/drm/sun4i/sun4i_crtc.c b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+index 3cb4871..aefd539 100644
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -184,6 +184,7 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+ static enum drm_mode_status
+ sun4i_crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *mode)
+ {
++	unsigned int bp, hsync;
+ 	int w, h;
+ 
+ 	if ((mode->flags & DRM_MODE_FLAG_3D_MASK) ==
+@@ -210,6 +211,16 @@ sun4i_crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *mode
+ 		return MODE_BAD_VVALUE;
+ 	}
+ 
++	/* TCON H_TOTAL/H_BACKPORCH fields are 13/12 bits wide */
++	bp = mode->htotal - mode->hsync_start;
++	if (mode->htotal > 8192 || bp > 4096)
++		return MODE_BAD_HVALUE;
++
++	/* TCON1 H_SYNC field is 10 bits wide (TCON0 allows 11) */
++	hsync = mode->hsync_end - mode->hsync_start;
++	if (hsync > 1024)
++		return MODE_BAD_HVALUE;
++
+ 	return MODE_OK;
+ }
+ 
+-- 
+2.55.0
+
