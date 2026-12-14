@@ -1,55 +1,46 @@
-From d55e6c32de6034f69ed9f6511670c3818478e46b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Tue, 10 Nov 2026 04:59:55 +0000
-Subject: [PATCH 06/17] drm/panfrost: Unwind a failed GPU mapping without
- dropping its pages
+Subject: [PATCH] drm/panfrost: Unwind a failed GPU mapping without dropping its pages
 
-Two error paths of a BO mapping leave wrong state behind when an
-allocation fails part-way (memory cgroup limit, io-pgtable out of
-memory):
+Two error paths leave wrong state when a BO mapping fails part-way:
+- If mmu_map_sg() fails, panfrost_mmu_map() calls
+  drm_gem_shmem_put_pages_locked() without the reservation lock and
+  drops pages that shmem->sgt still maps (an imported BO underflows
+  pages_use_count). Keep the pages.
+- If ops->map_pages() fails, the PTEs that call mapped stay in a VA
+  range drm_mm hands out again. Unmap and flush them too.
 
-- When mmu_map_sg() fails, panfrost_mmu_map() calls
-  drm_gem_shmem_put_pages_locked(), without the reservation lock it
-  asserts. The only page reference drm_gem_shmem_get_pages_sgt() took
-  belongs to the sg table cached in shmem->sgt, so this drops pages that
-  shmem->sgt still maps (for an imported BO it underflows
-  pages_use_count). Keep the pages and return the error.
-
-- When ops->map_pages() fails, mmu_map_sg() does not unmap what the
-  failing call itself had mapped (reported in @mapped). Those PTEs stay
-  in a VA range that drm_mm hands out again. Unmap that part too, and
-  flush the unmapped range.
-
-Tested by failing map_pages() (test-only hook) on a Mali-G31: before,
-the pages of a shmem BO were freed under its cached sg table, and a
-4 MB imported BO kept 512 PTEs and underflowed pages_use_count; after,
-neither.
+Tested with a test-only map_pages() failure: before, the pages were
+freed under the cached sg table and an imported BO kept 512 PTEs;
+after, neither.
 
 Fixes: 4da352cf8fb1 ("drm/panfrost: Handle page mapping failure")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 22 +++++++++++++++-------
- 1 file changed, 15 insertions(+), 7 deletions(-)
+v4: test result added; no code change.
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 21 ++++++++++++++-------
+ 1 file changed, 14 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 2e43b37..82e58c5 100644
+index 971552c..071d025 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -437,8 +437,11 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
+@@ -442,8 +442,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
  
  			ret = ops->map_pages(ops, iova, paddr, pgsize, pgcount, prot,
  				       GFP_KERNEL, &mapped);
 -			if (ret)
 +			if (ret) {
-+				/* Unwind the pages this call mapped too. */
 +				total_mapped += mapped;
  				goto err_unmap_pages;
 +			}
  
  			/* Don't get stuck if things have gone wrong */
  			mapped = max(mapped, pgsize);
-@@ -454,7 +457,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
+@@ -459,7 +461,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
  	return 0;
  
  err_unmap_pages:
@@ -61,7 +52,7 @@ index 2e43b37..82e58c5 100644
  	return ret;
  }
  
-@@ -478,18 +484,20 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
+@@ -483,18 +488,20 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
  	if (IS_ERR(sgt))
  		return PTR_ERR(sgt);
  
@@ -88,5 +79,4 @@ index 2e43b37..82e58c5 100644
  
  void panfrost_mmu_unmap(struct panfrost_gem_mapping *mapping)
 -- 
-2.55.0
-
+Armbian

@@ -21,17 +21,18 @@ example, a fault in a hole between two BOs prints both neighbours
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 145 ++++++++++++++++++++----
- 1 file changed, 123 insertions(+), 22 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 146 +++++++++++++++++++++++++++-----
+ 1 file changed, 124 insertions(+), 22 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index fcfc1f4..aa24bbd 100644
+index f03addf..943dbc8 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -571,6 +571,19 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
+@@ -559,6 +559,20 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
  	.tlb_flush_walk = mmu_tlb_flush_walk,
  };
  
++/* Look up the mmu holding an AS number. Called with as_lock held. */
 +static struct panfrost_mmu *
 +panfrost_mmu_from_as_locked(struct panfrost_device *pfdev, int as)
 +{
@@ -48,7 +49,7 @@ index fcfc1f4..aa24bbd 100644
  static struct panfrost_gem_mapping *
  addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
  {
-@@ -580,36 +593,117 @@ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
+@@ -568,36 +582,117 @@ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
  	struct panfrost_mmu *mmu;
  
  	spin_lock(&pfdev->as_lock);
@@ -187,7 +188,7 @@ index fcfc1f4..aa24bbd 100644
  }
  
  #define NUM_FAULT_PAGES (SZ_2M / PAGE_SIZE)
-@@ -973,6 +1067,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -946,6 +1041,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  		u32 as = ffs(status | (status >> 16)) - 1;
  		u32 mask = BIT(as) | BIT(as + 16);
  		u64 addr;
@@ -195,7 +196,7 @@ index fcfc1f4..aa24bbd 100644
  		u32 fault_status;
  		u32 exception_type;
  		u32 access_type;
-@@ -1011,7 +1106,6 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -984,7 +1080,6 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  				exception_type, panfrost_exception_name(exception_type),
  				access_type, access_type_name(pfdev, fault_status),
  				source_id);
@@ -203,7 +204,7 @@ index fcfc1f4..aa24bbd 100644
  			spin_lock(&pfdev->as_lock);
  			/* Ignore MMU interrupts on this AS until it's been
  			 * re-enabled.
-@@ -1020,7 +1114,14 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -993,7 +1088,14 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  
  			/* Disable the MMU to kill jobs on this AS. */
  			panfrost_mmu_disable(pfdev, as);

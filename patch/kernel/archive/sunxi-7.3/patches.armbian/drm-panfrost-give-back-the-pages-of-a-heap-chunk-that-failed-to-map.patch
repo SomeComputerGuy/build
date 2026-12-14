@@ -1,45 +1,34 @@
-From c1768964b1054378a254c1739c6249901ce5d245 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Fri, 13 Nov 2026 03:43:56 +0000
-Subject: [PATCH 07/17] drm/panfrost: Give back the pages of a heap chunk that
- failed to map
+Date: Tue, 10 Nov 2026 04:59:56 +0000
+Subject: [PATCH] drm/panfrost: Give back the pages of a heap chunk that failed to map
 
-panfrost_mmu_map_fault_addr() grows a heap BO by one 2 MB chunk per
-fault. If reading the chunk's folios, building its sg table, DMA mapping
-it or mapping it on the GPU fails, the folios already read stay in
-bo->base.pages while the chunk has no sg table. The next fault in the
-chunk reads them again, finds their pages owned and hits
+If growing a heap BO by a 2 MB chunk fails after the chunk's folios
+were read, they stay in bo->base.pages without an sg table. The next
+fault in the chunk finds them owned and hits the drm_WARN_ON() that
+commit b49c35ba0ce1 added.
 
-  if (drm_WARN_ON(&pfdev->base, already_owned))
-          folio_put(folio);
+On those error paths, put the folios read and clear their entries:
+whole folios, as the fill loop wrote them, except those a neighbouring
+chunk owns.
 
-which commit b49c35ba0ce1 ("drm/panfrost: Fix a page leak in
-panfrost_mmu_map_fault_addr() when THP is on") added; before it, pages
-already filled in were skipped.
-
-On those error paths, put the folios read and clear their entries. The
-range to clear is what the fill loop wrote, whole folios: a folio larger
-than 2 MB (possible with 16K or 64K pages) also fills entries of the
-neighbouring chunks, and a folio the loop found already owned (by such a
-neighbour) is not ours to put.
-
-Tested by failing a heap fault after its folios were read (test-only
-hook): before, the next fault in the chunk WARNed once for each of its
-512 pages; after, no WARN. With 4K pages here a folio never crosses a
-chunk; the larger-folio case is from reading the code.
+Tested with a test-only failure after the read: before, the next fault
+WARNed for each of the 512 pages; after, none.
 
 Fixes: b49c35ba0ce1 ("drm/panfrost: Fix a page leak in panfrost_mmu_map_fault_addr() when THP is on")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 51 +++++++++++++++++++++++--
- 1 file changed, 47 insertions(+), 4 deletions(-)
+v4: test result added; no code change.
+---
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 50 ++++++++++++++++++++++++++++++---
+ 1 file changed, 46 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 82e58c5..c9ade97 100644
+index 071d025..667b3f6 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -598,6 +598,32 @@ out:
+@@ -602,6 +602,32 @@ out:
  
  #define NUM_FAULT_PAGES (SZ_2M / PAGE_SIZE)
  
@@ -72,7 +61,7 @@ index 82e58c5..c9ade97 100644
  static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  				       u64 addr)
  {
-@@ -606,7 +632,7 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -610,7 +636,7 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  	struct panfrost_gem_object *bo;
  	struct address_space *mapping;
  	struct drm_gem_object *obj;
@@ -81,11 +70,10 @@ index 82e58c5..c9ade97 100644
  	struct sg_table *sgt;
  	struct page **pages;
  
-@@ -665,17 +691,23 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -669,17 +695,22 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  	mapping = bo->base.base.filp->f_mapping;
  	mapping_set_unevictable(mapping);
  
-+	/* The page array range whose folio references this fault takes. */
 +	got_start = page_offset;
 +	got_end = page_offset;
 +
@@ -106,7 +94,7 @@ index 82e58c5..c9ade97 100644
  		for (u32 i = 0; i < folio_nr_pages(folio) && pg < nr_pages; i++) {
  			if (pages[pg])
  				already_owned = true;
-@@ -687,14 +719,18 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -691,14 +722,18 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  		 * there's no valid reason for a folio range to be partially
  		 * populated.
  		 */
@@ -127,7 +115,7 @@ index 82e58c5..c9ade97 100644
  
  	ret = dma_map_sgtable(pfdev->base.dev, sgt, DMA_BIDIRECTIONAL, 0);
  	if (ret)
-@@ -721,6 +757,13 @@ err_mmu_map_sg:
+@@ -725,6 +760,13 @@ err_mmu_map_sg:
  	dma_unmap_sgtable(pfdev->base.dev, sgt, DMA_BIDIRECTIONAL, 0);
  err_map:
  	sg_free_table(sgt);
@@ -142,5 +130,4 @@ index 82e58c5..c9ade97 100644
  	dma_resv_unlock(obj->resv);
  err_bo:
 -- 
-2.55.0
-
+Armbian

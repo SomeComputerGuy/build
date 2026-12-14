@@ -3,7 +3,8 @@ From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 10 Dec 2026 09:20:05 +0000
 Subject: [PATCH] drm/panfrost: Read the MMU interrupt status under the AS lock
 
-Found by Sashiko's review of v1.
+Found by Sashiko's review of "drm/panfrost: Unmask the
+interrupts of a re-enabled address space".
 
 Disabling an AS kills its job with another fault, so the raw fault bit
 of the AS stays set. The IRQ thread ignores it when it re-reads the
@@ -24,14 +25,14 @@ Fixes: ed7a34c57def ("drm/panfrost: Disable the AS on unhandled page faults")
 Cc: stable@vger.kernel.org
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 20 ++++++++++++++++++--
- 1 file changed, 18 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index a1afe5d14..569b08040 100644
+index bfd5ead..1f63cd5 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -886,14 +886,30 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
+@@ -1053,14 +1053,29 @@ static irqreturn_t panfrost_mmu_irq_handler(int irq, void *data)
  	if (!mmu_read(pfdev, MMU_INT_STAT))
  		return IRQ_NONE;
  
@@ -43,7 +44,6 @@ index a1afe5d14..569b08040 100644
  	return IRQ_WAKE_THREAD;
  }
  
-+/* Return MMU_INT_RAWSTAT filtered by as_faulty_mask, read under as_lock. */
 +static u32 panfrost_mmu_irq_status(struct panfrost_device *pfdev)
 +{
 +	u32 status;
@@ -63,7 +63,7 @@ index a1afe5d14..569b08040 100644
  	int ret;
  
  	while (status) {
-@@ -954,7 +970,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -1128,7 +1143,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  
  		/* If we received new MMU interrupts, process them before returning. */
  		if (!status)

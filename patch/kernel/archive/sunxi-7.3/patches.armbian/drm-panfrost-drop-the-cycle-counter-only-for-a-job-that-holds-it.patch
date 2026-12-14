@@ -1,24 +1,15 @@
-From a12bb8abfcef841f1b17e33a5eeef2d4e4515479 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 13 Nov 2026 03:17:23 +0000
-Subject: [PATCH 11/17] drm/panfrost: Drop the cycle counter only for a job
- that holds it
+Subject: [PATCH] drm/panfrost: Drop the cycle counter only for a job that holds it
 
-panfrost_job_hw_submit() puts a job in pfdev->jobs[] but, while a reset
-is pending, does not start it and takes no cycle counter reference.
-panfrost_reset() drops one for every job in pfdev->jobs[] that wants the
-counter, so use_count goes below zero. The same happens for a job that
-was stopped (reference dropped at dequeue) and resubmitted while a reset
-was pending: is_profiled is still set from its first run.
+While a reset is pending, panfrost_job_hw_submit() queues a job without
+starting it or taking a cycle counter reference, and a stopped job is
+resubmitted with is_profiled still set. panfrost_reset() drops a
+reference for each, so use_count goes negative. The reset hides this
+today; without one the counter is no longer started.
 
-Today the GPU reset that follows WARNs in panfrost_gpu_soft_reset() and
-sets use_count back to 0. Without a reset ("Soft-stop and resume a job
-that outlives the timeout") the count stays wrong and
-panfrost_cycle_counter_get() no longer starts the counter.
-
-Record in the job whether it holds a reference, and drop it only then.
-
-Found by code review (Sashiko). Not reproduced.
+Record whether a job holds a reference. Not reproduced.
 
 Fixes: f11b0417eec2 ("drm/panfrost: Add fdinfo support GPU load metrics")
 Cc: stable@vger.kernel.org
@@ -31,7 +22,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 15 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 4293eae..79e4c21 100644
+index aeb3497..d958b4d 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -158,6 +158,14 @@ panfrost_get_job_chain_flag(const struct panfrost_job *job)
@@ -96,5 +87,4 @@ index c3f57e4..ad22d07 100644
  	u64 start_cycles;
  };
 -- 
-2.55.0
-
+Armbian

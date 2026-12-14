@@ -1,21 +1,14 @@
-From f0ae4eb2d7707e0efb11dcb78343248696f32b04 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Fri, 13 Nov 2026 03:17:39 +0000
-Subject: [PATCH 12/17] drm/panfrost: Don't take a job that was never started
- for done
+Subject: [PATCH] drm/panfrost: Don't take a job that was never started for done
 
-While a reset is pending, panfrost_job_hw_submit() puts the job in
-pfdev->jobs[] without starting it; the reset resubmits it. But
-reset.pending is set, by a timeout or a job fault, before
-panfrost_reset() masks the job interrupt. If such a job waits behind a
-running one that completes in that window, panfrost_jm_handle_irq()
-finds both subslots inactive and takes the waiting job for done as well.
-Its fence is signalled and its jc cleared, so it is never run.
+reset.pending is set before panfrost_reset() masks the job interrupt.
+A job queued but not started in that window, behind a running job that
+completes, is taken for done: its fence is signalled and it never runs.
 
-Mark a job as started when JS_COMMAND_START is written for it, and leave
-a job that was not started to the reset.
-
-Found by code review (Sashiko). Not reproduced.
+Mark a job started when JS_COMMAND_START is written, and leave the
+others to the reset. Not reproduced.
 
 Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
 Cc: stable@vger.kernel.org
@@ -23,12 +16,12 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-210891@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 8 ++++++--
- drivers/gpu/drm/panfrost/panfrost_job.h | 2 ++
- 2 files changed, 8 insertions(+), 2 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 11 +++++++++--
+ drivers/gpu/drm/panfrost/panfrost_job.h |  2 ++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 79e4c21..b0a5a18 100644
+index d958b4d..9e1b433 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -259,6 +259,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
@@ -57,7 +50,7 @@ index 79e4c21..b0a5a18 100644
  			/* When the current job doesn't fail, the JM dequeues
  			 * the next job without waiting for an ACK, this means
  			 * we can have 2 jobs dequeued and only catch the
-@@ -595,7 +598,8 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
+@@ -595,8 +598,12 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
  			 * are inactive, but one job remains in pfdev->jobs[j],
  			 * consider it done. Of course that doesn't apply if a
  			 * failure happened since we cancelled execution of the
@@ -65,8 +58,12 @@ index 79e4c21..b0a5a18 100644
 +			 * job in _NEXT (see above), or if the job was queued
 +			 * while a reset was pending and never started.
  			 */
++			if (pfdev->jobs[j][0]->jc == 0)
++				dma_fence_set_error(pfdev->jobs[j][0]->done_fence, -ECANCELED);
++
  			if (WARN_ON(!done[j][0]))
  				done[j][0] = panfrost_dequeue_job(pfdev, j);
+ 			else
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.h b/drivers/gpu/drm/panfrost/panfrost_job.h
 index ad22d07..c30cf01 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.h
@@ -81,5 +78,4 @@ index ad22d07..c30cf01 100644
  	u64 start_cycles;
  };
 -- 
-2.55.0
-
+Armbian
