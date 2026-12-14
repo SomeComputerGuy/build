@@ -60,7 +60,7 @@ index 62ce936..725ede7 100644
  	if (engine && engine->ops && engine->ops->atomic_check)
  		ret = engine->ops->atomic_check(engine, crtc_state);
  	if (old_state->no_vblank &&
-@@ -212,7 +217,35 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+@@ -212,7 +217,39 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
  	sunxi_engine_mode_set(scrtc->engine, mode);
  }
  
@@ -87,6 +87,10 @@ index 62ce936..725ede7 100644
 +	} else if (mode->vtotal > 8191 / 2) {
 +		return MODE_BAD_VVALUE;
 +	}
++
++	/* TCON H_TOTAL field is 13 bits wide */
++	if (mode->htotal > 8192)
++		return MODE_BAD_HVALUE;
 +
 +	return MODE_OK;
 +}
