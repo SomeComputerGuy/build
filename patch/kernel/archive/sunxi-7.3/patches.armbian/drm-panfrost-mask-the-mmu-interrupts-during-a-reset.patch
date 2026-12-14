@@ -30,10 +30,10 @@ Not reproduced: it needs a fault dump racing panfrost_mmu_reset().
  2 files changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index b74f758..31164b6 100644
+index cd6d216..8baa75f 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -769,6 +769,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -767,6 +767,7 @@ panfrost_reset(struct panfrost_device *pfdev,
  	spin_unlock(&pfdev->js->job_lock);
  
  	/* Proceed with reset now. */

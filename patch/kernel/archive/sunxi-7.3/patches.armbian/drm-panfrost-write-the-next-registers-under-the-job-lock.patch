@@ -34,7 +34,7 @@ deterministic trigger.
  1 file changed, 16 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index d2566c1..5994f50 100644
+index 6daf3ff..acf170b 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -235,24 +235,12 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)

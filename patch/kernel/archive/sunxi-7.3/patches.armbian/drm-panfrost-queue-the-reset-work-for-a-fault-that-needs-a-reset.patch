@@ -28,10 +28,10 @@ it. W=1 clean on panfrost_job.o.
  1 file changed, 2 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index c9df649..d2566c1 100644
+index 39f7d77..6daf3ff 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -534,10 +534,8 @@ static void panfrost_job_handle_err(struct panfrost_device *pfdev,
+@@ -532,10 +532,8 @@ static void panfrost_job_handle_err(struct panfrost_device *pfdev,
  
  	pm_runtime_put_autosuspend(pfdev->base.dev);
  
