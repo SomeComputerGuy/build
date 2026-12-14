@@ -30,12 +30,12 @@ Assisted-by: Claude
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/sun4i/sun4i_backend.c  |  7 ++++---
- drivers/gpu/drm/sun4i/sun4i_crtc.c     | 51 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_crtc.c     | 55 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
  drivers/gpu/drm/sun4i/sun4i_tcon.c     |  4 +++-
  drivers/gpu/drm/sun4i/sun55i_de.c      |  7 +++++--
  drivers/gpu/drm/sun4i/sun8i_mixer.c    |  7 ++++---
  drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  6 +++++-
- 6 files changed, 72 insertions(+), 10 deletions(-)
+ 6 files changed, 76 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/gpu/drm/sun4i/sun4i_backend.c b/drivers/gpu/drm/sun4i/sun4i_backend.c
 index ac67e11..9a96b13 100644
@@ -87,7 +87,7 @@ index a725967..a21616f 100644
  	if (engine && engine->ops && engine->ops->atomic_check)
  		ret = engine->ops->atomic_check(engine, crtc_state);
  
-@@ -163,7 +182,40 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
+@@ -163,7 +182,44 @@ static void sun4i_crtc_mode_set_nofb(struct drm_crtc *crtc)
  	sunxi_engine_mode_set(scrtc->engine, mode);
  }
  
@@ -119,6 +119,10 @@ index a725967..a21616f 100644
 +	} else if (mode->vtotal > 8191 / 2) {
 +		return MODE_BAD_VVALUE;
 +	}
++
++	/* TCON H_TOTAL field is 13 bits wide */
++	if (mode->htotal > 8192)
++		return MODE_BAD_HVALUE;
 +
 +	return MODE_OK;
 +}
