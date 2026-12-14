@@ -1,6 +1,6 @@
-From 1beca82c55296393c6d412b201b6e66dd37e1eca Mon Sep 17 00:00:00 2001
+From 985670d45b045279916a7f193cdd328ff781181d Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Mon, 14 Dec 2026 08:54:34 +0000
+Date: Mon, 14 Dec 2026 11:02:24 +0000
 Subject: [PATCH] drm/bridge: dw-hdmi-cec: wait for CEC_CTRL_START to clear
  before reporting
 
@@ -41,11 +41,11 @@ status, not the raw DONE bit.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c | 269 +++++++++++++++---
- 1 file changed, 227 insertions(+), 42 deletions(-)
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c | 267 +++++++++++++++---
+ 1 file changed, 226 insertions(+), 41 deletions(-)
 
 diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
-index 8e44720..375856e 100644
+index 8e44720..6d05fd4 100644
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
 @@ -6,6 +6,9 @@
@@ -102,8 +102,7 @@ index 8e44720..375856e 100644
 +}
 +
  static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
--				u32 signal_free_time, struct cec_msg *msg)
-+		u32 signal_free_time, struct cec_msg *msg)
+ 				u32 signal_free_time, struct cec_msg *msg)
  {
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
 -	unsigned int i, ctrl;
