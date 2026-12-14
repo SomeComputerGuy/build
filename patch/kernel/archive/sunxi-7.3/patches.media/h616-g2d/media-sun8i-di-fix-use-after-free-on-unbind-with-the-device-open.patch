@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Sun, 13 Dec 2026 22:49:21 +0000
+Date: Mon, 14 Dec 2026 07:52:42 +0000
 Subject: [PATCH] media: sun8i-di: fix use-after-free on unbind with the device
  open
 
@@ -31,12 +31,13 @@ failure previously released it while the IRQ stayed registered.
 Fixes: a4260ea49547 ("media: sun4i: Add H3 deinterlace driver")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/media/platform/sunxi/sun8i-di/sun8i-di.c | 105 ++++++++++++++++-------
+ drivers/media/platform/sunxi/sun8i-di/sun8i-di.c | 101 ++++++++++++++++-------
  drivers/media/platform/sunxi/sun8i-di/sun8i-di.h |   2 +
- 2 files changed, 76 insertions(+), 31 deletions(-)
+ 2 files changed, 72 insertions(+), 31 deletions(-)
+
 
 diff --git a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
-index 65bc426..cad6190 100644
+index 65bc426..48756ea 100644
 --- a/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 +++ b/drivers/media/platform/sunxi/sun8i-di/sun8i-di.c
 @@ -163,8 +163,8 @@ static void deinterlace_device_run(void *priv)
@@ -164,7 +165,7 @@ index 65bc426..cad6190 100644
  	}
  
  	vfd = &dev->vfd;
-@@ -868,9 +890,26 @@ static int deinterlace_probe(struct platform_device *pdev)
+@@ -868,9 +890,22 @@ static int deinterlace_probe(struct platform_device *pdev)
  		 deinterlace_video_device.name);
  	video_set_drvdata(vfd, dev);
  
@@ -180,10 +181,6 @@ index 65bc426..cad6190 100644
  	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
  	if (ret) {
  		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
-+		/*
-+		 * The IRQ handler dereferences m2m_dev, and free_irq()
-+		 * synchronises with it: free the IRQ before releasing.
-+		 */
 +		free_irq(dev->irq, dev);
 +		dev->irq = 0;
 +		v4l2_m2m_release(dev->m2m_dev);
@@ -191,7 +188,7 @@ index 65bc426..cad6190 100644
  
  		goto err_v4l2;
  	}
-@@ -878,25 +917,18 @@ static int deinterlace_probe(struct platform_device *pdev)
+@@ -878,25 +913,18 @@ static int deinterlace_probe(struct platform_device *pdev)
  	v4l2_info(&dev->v4l2_dev,
  		  "Device registered as /dev/video%d\n", vfd->num);
  
@@ -221,7 +218,7 @@ index 65bc426..cad6190 100644
  
  	return ret;
  }
-@@ -905,11 +937,22 @@ static void deinterlace_remove(struct platform_device *pdev)
+@@ -905,11 +933,22 @@ static void deinterlace_remove(struct platform_device *pdev)
  {
  	struct deinterlace_dev *dev = platform_get_drvdata(pdev);
  
