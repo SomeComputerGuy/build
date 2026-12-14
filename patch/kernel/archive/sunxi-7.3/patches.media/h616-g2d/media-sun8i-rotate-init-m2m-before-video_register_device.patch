@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuanfu Xie <yuanfuxie@stu.pku.edu.cn>
+Date: Fri, 11 Dec 2026 17:35:31 +0800
+Subject: media: sun8i-rotate: init m2m before video_register_device
+
+rotate_probe() registers the video device with video_register_device()
+before calling v4l2_m2m_init().  The character device is created inside
+video_register_device(), so /dev/videoN is openable while
+dev->m2m_dev is still NULL.
+
+rotate_open() stores that NULL pointer in the m2m context, and the
+matching close() goes through v4l2_m2m_ctx_release() into
+v4l2_m2m_cancel_job(), which takes m2m_dev->job_spinlock without a NULL
+check.  A plain open() and close() issued while the probe is between
+the two calls therefore dereferences the NULL m2m device.
+
+Move v4l2_m2m_init() ahead of video_register_device() and release the
+m2m device if the video device registration fails.
+
+The crash seen when the device is opened and closed during the window:
+
+ Oops: general protection fault, probably for non-canonical address
+ 0xdffffc0000000046: 0000 [#1] SMP KASAN NOPTI
+ KASAN: null-ptr-deref in range [0x0000000000000230-0x0000000000000237]
+ RIP: 0010:kasan_byte_accessible+0x15/0x30
+ Call Trace:
+  <TASK>
+  v4l2_m2m_cancel_job+0x9c/0x320 [v4l2_mem2mem]
+  v4l2_m2m_ctx_release+0x12/0x30 [v4l2_mem2mem]
+  rotate_release+0x83/0xa0 [sun8i_rotate]
+  v4l2_release+0x130/0x1b0
+  __fput+0x1f6/0x4b0
+  __x64_sys_close+0x55/0x90
+  </TASK>
+
+Fixes: d77182ada3d4 ("media: sun8i: Add Allwinner A83T Rotate driver")
+Cc: stable@vger.kernel.org
+Link: https://lore.kernel.org/r/20261211093532.608514-1-yuanfuxie@stu.pku.edu.cn
+Signed-off-by: Yuanfu Xie <yuanfuxie@stu.pku.edu.cn>
+Acked-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -830,9 +830,19 @@ static int rotate_probe(struct platform_device *pdev)
+ 		 rotate_video_device.name);
+ 	video_set_drvdata(vfd, dev);
+ 
++	dev->m2m_dev = v4l2_m2m_init(&rotate_m2m_ops);
++	if (IS_ERR(dev->m2m_dev)) {
++		v4l2_err(&dev->v4l2_dev,
++			 "Failed to initialize V4L2 M2M device\n");
++		ret = PTR_ERR(dev->m2m_dev);
++
++		goto err_v4l2;
++	}
++
+ 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
+ 	if (ret) {
+ 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
++		v4l2_m2m_release(dev->m2m_dev);
+ 
+ 		goto err_v4l2;
+ 	}
+@@ -840,23 +850,12 @@ static int rotate_probe(struct platform_device *pdev)
+ 	v4l2_info(&dev->v4l2_dev,
+ 		  "Device registered as /dev/video%d\n", vfd->num);
+ 
+-	dev->m2m_dev = v4l2_m2m_init(&rotate_m2m_ops);
+-	if (IS_ERR(dev->m2m_dev)) {
+-		v4l2_err(&dev->v4l2_dev,
+-			 "Failed to initialize V4L2 M2M device\n");
+-		ret = PTR_ERR(dev->m2m_dev);
+-
+-		goto err_video;
+-	}
+-
+ 	platform_set_drvdata(pdev, dev);
+ 
+ 	pm_runtime_enable(dev->dev);
+ 
+ 	return 0;
+ 
+-err_video:
+-	video_unregister_device(&dev->vfd);
+ err_v4l2:
+ 	v4l2_device_unregister(&dev->v4l2_dev);
+ 
