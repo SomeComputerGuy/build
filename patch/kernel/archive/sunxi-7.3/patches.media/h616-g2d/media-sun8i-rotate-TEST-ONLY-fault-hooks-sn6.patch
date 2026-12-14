@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Mon, 14 Dec 2026 07:00:00 +0000
+Subject: media: sun8i-rotate: TEST-ONLY fault hooks for board legs (sn6)
+
+TEST-ONLY hooks for the sn6 board package: test_skip_start skips
+the START write for one job (watchdog timeout path),
+test_fail_m2m_ctx fails the next v4l2_m2m_ctx_init, and
+test_probe_fail fails probe at the mod clock get (1) or at
+video_register_device (2). Never upstream; this patch file lives
+only on the sn6/g2d-testonly-hooks branch and must be removed
+before any handoff.
+
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+--- a/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
++++ b/drivers/media/platform/sunxi/sun8i-rotate/sun8i_rotate.c
+@@ -23,6 +23,19 @@
+ #include "sun8i-formats.h"
+ #include "sun8i-rotate.h"
+ 
++/* TEST-ONLY fault hooks (sn6 board package; never upstream, remove
++ * before any handoff). test_skip_start: skip the START write for one
++ * job so the watchdog timeout path runs. test_fail_m2m_ctx: fail the
++ * next v4l2_m2m_ctx_init with -ENOMEM. test_probe_fail: 1 = fail the
++ * mod clock get in probe, 2 = fail video_register_device in probe.
++ */
++static int test_skip_start;
++module_param_named(test_skip_start, test_skip_start, int, 0644);
++static int test_fail_m2m_ctx;
++module_param_named(test_fail_m2m_ctx, test_fail_m2m_ctx, int, 0644);
++static int test_probe_fail;
++module_param_named(test_probe_fail, test_probe_fail, int, 0644);
++
+ static inline u32 rotate_read(struct rotate_dev *dev, u32 reg)
+ {
+ 	return readl(dev->base + reg);
+@@ -152,6 +165,10 @@ static void rotate_device_run(void *priv)
+ 			      msecs_to_jiffies(ROTATE_TIMEOUT_MS));
+ 
+ 	rotate_set_bits(dev, ROTATE_INT, ROTATE_INT_FINISH_IRQ_EN);
++	if (test_skip_start) {
++		test_skip_start = 0;
++		return;
++	}
+ 	rotate_set_bits(dev, ROTATE_GLB_CTL, ROTATE_GLB_CTL_START);
+ }
+ 
+@@ -744,8 +761,13 @@ static int rotate_open(struct file *file)
+ 
+ 	v4l2_fh_init(&ctx->fh, video_devdata(file));
+ 
+-	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dev->m2m_dev, ctx,
+-					    &rotate_queue_init);
++	if (test_fail_m2m_ctx) {
++		test_fail_m2m_ctx = 0;
++		ctx->fh.m2m_ctx = ERR_PTR(-ENOMEM);
++	} else {
++		ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dev->m2m_dev, ctx,
++						    &rotate_queue_init);
++	}
+ 	if (IS_ERR(ctx->fh.m2m_ctx)) {
+ 		ret = PTR_ERR(ctx->fh.m2m_ctx);
+ 		goto err_free;
+@@ -870,6 +892,13 @@ static int rotate_probe(struct platform_device *pdev)
+ 		goto err_free;
+ 	}
+ 
++	if (test_probe_fail == 1) {
++		test_probe_fail = 0;
++		dev_err(dev->dev, "Failed to get mod clock\n");
++		ret = -ENOENT;
++		goto err_free;
++	}
++
+ 	dev->mod_clk = devm_clk_get(dev->dev, "mod");
+ 	if (IS_ERR(dev->mod_clk)) {
+ 		dev_err(dev->dev, "Failed to get mod clock\n");
+@@ -930,7 +959,12 @@ static int rotate_probe(struct platform_device *pdev)
+ 
+ 	pm_runtime_enable(dev->dev);
+ 
+-	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
++	if (test_probe_fail == 2) {
++		test_probe_fail = 0;
++		ret = -ENODEV;
++	} else {
++		ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
++	}
+ 	if (ret) {
+ 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
+ 		pm_runtime_disable(dev->dev);
