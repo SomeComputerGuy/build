@@ -1,6 +1,6 @@
-From db45153e358fac67ed6f7b172c0a7957b5e919c4 Mon Sep 17 00:00:00 2001
+From 1beca82c55296393c6d412b201b6e66dd37e1eca Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
-Date: Mon, 14 Dec 2026 06:44:00 +0000
+Date: Mon, 14 Dec 2026 08:54:34 +0000
 Subject: [PATCH] drm/bridge: dw-hdmi-cec: wait for CEC_CTRL_START to clear
  before reporting
 
@@ -18,23 +18,20 @@ reading the status and retrying. Pending received frames are delivered
 before the wait and between 1ms wait slices. The tx_status/tx_done
 pair is handed over under a spinlock shared with the hardirq, which
 drops completions for frames that are not outstanding; the thread
-waits until the bit clears or a new transmit supersedes its attempt,
-and reports with the transmit attempt sequence so the core drops the
-report if a new attempt started in the meantime. A wait that far
-exceeds a frame time only warns: there is no snapshot report while
-the transmitter is still busy, so the core cannot retry into a busy
-transmitter.
+waits until the bit clears, a new transmit supersedes its attempt, or
+1 s pass, and then reports with the transmit attempt sequence (an
+error status on timeout) so the core drops the report if a new attempt
+started in the meantime and retries a timed-out attempt into the
+pending path instead of reporting while the transmitter is still busy.
 
-transmit() runs under the adapter lock, so it does not wait for a
-frame on the wire in the common case where the transmitter is idle:
-it mutes the TX irqs, clears the latched TX status before adopting
-the new attempt sequence, and unmutes only right before setting
-START. If the transmitter is still busy it polls the bit for up to
-1 s (a 16-byte frame takes about 490 ms at the maximum bit period
-plus signal free time) and otherwise queues the frame for the IRQ
-thread to launch once the bit clears. It never returns an error for
-a busy transmitter, which the core would treat as cancel-and-drop
-for a message that was never sent.
+transmit() runs under the adapter lock, so it never sleeps waiting for
+a frame on the wire: it mutes the TX irqs, clears the latched TX status
+before adopting the new attempt sequence, and unmutes only right
+before setting START. If the transmitter is still busy it queues the
+frame for the IRQ thread, which waits for the bit to clear (bounded
+the same way) and then launches it. It never returns an error for a
+busy transmitter, which the core would treat as cancel-and-drop for a
+message that was never sent.
 
 LibreELEC's Jonas Karlman patch 0043 instead maps DONE|ERROR_INIT to
 LOW_DRIVE with a 100ms delay on Rockchip; polling the send bit waits
@@ -44,11 +41,11 @@ status, not the raw DONE bit.
 
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c | 229 ++++++++++++++----
- 1 file changed, 186 insertions(+), 43 deletions(-)
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c | 269 +++++++++++++++---
+ 1 file changed, 227 insertions(+), 42 deletions(-)
 
 diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
-index 8e44720..933ec34 100644
+index 8e44720..375856e 100644
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-cec.c
 @@ -6,6 +6,9 @@
@@ -115,7 +112,7 @@ index 8e44720..933ec34 100644
  
  	switch (signal_free_time) {
  	case CEC_SIGNAL_FREE_TIME_RETRY:
-@@ -111,11 +145,50 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
+@@ -111,11 +145,34 @@ static int dw_hdmi_cec_transmit(struct cec_adapter *adap, u8 attempts,
  		break;
  	}
  
@@ -125,7 +122,6 @@ index 8e44720..933ec34 100644
 +				dw_hdmi_cec_tx_irqs,
 +		      HDMI_IH_MUTE_CEC_STAT0);
 +
-+	/* Clear latched TX status before adopting the new attempt sequence */
 +	dw_hdmi_write(cec, dw_hdmi_read(cec, HDMI_IH_CEC_STAT0) &
 +		     dw_hdmi_cec_tx_irqs, HDMI_IH_CEC_STAT0);
 +
@@ -137,23 +133,6 @@ index 8e44720..933ec34 100644
 +	spin_unlock_irqrestore(&cec->tx_lock, flags);
 +
 +	if (dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START) {
-+		/*
-+		 * A frame is still on the wire. The longest frame is
-+		 * 16 bytes, about 170 bits on the wire; at the maximum
-+		 * bit period plus signal free time that is about
-+		 * 490 ms, so wait up to 1 s for it to finish.
-+		 */
-+		ktime_t deadline = ktime_add_ms(ktime_get(), 1000);
-+
-+		while ((dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START) &&
-+		       ktime_before(ktime_get(), deadline))
-+			usleep_range(1000, 2000);
-+	}
- 
--	dw_hdmi_write(cec, msg->len, HDMI_CEC_TX_CNT);
--	dw_hdmi_write(cec, ctrl | CEC_CTRL_START, HDMI_CEC_CTRL);
-+	if (dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START) {
-+		/* Still busy: let the IRQ thread launch it when clear */
 +		spin_lock_irqsave(&cec->tx_lock, flags);
 +		cec->tx_pending_msg = *msg;
 +		cec->tx_pending_ctrl = ctrl;
@@ -163,24 +142,28 @@ index 8e44720..933ec34 100644
 +		irq_wake_thread(cec->irq, adap);
 +		return 0;
 +	}
-+
+ 
+-	dw_hdmi_write(cec, msg->len, HDMI_CEC_TX_CNT);
+-	dw_hdmi_write(cec, ctrl | CEC_CTRL_START, HDMI_CEC_CTRL);
 +	spin_lock_irqsave(&cec->tx_lock, flags);
 +	dw_hdmi_cec_start_tx(cec, msg, ctrl);
 +	spin_unlock_irqrestore(&cec->tx_lock, flags);
  
  	return 0;
  }
-@@ -124,30 +197,41 @@ static irqreturn_t dw_hdmi_cec_hardirq(int irq, void *data)
+@@ -124,30 +181,43 @@ static irqreturn_t dw_hdmi_cec_hardirq(int irq, void *data)
  {
  	struct cec_adapter *adap = data;
  	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
 -	unsigned int stat = dw_hdmi_read(cec, HDMI_IH_CEC_STAT0);
 +	unsigned int stat;
 +	unsigned int seq;
++	bool outstanding;
  	irqreturn_t ret = IRQ_HANDLED;
  
 +	spin_lock(&cec->tx_lock);
 +	seq = cec->tx_seq;
++	outstanding = cec->tx_outstanding;
 +	spin_unlock(&cec->tx_lock);
 +
 +	stat = dw_hdmi_read(cec, HDMI_IH_CEC_STAT0);
@@ -220,7 +203,7 @@ index 8e44720..933ec34 100644
 +			tx_status = CEC_TX_STATUS_ARB_LOST;
 +
 +		spin_lock(&cec->tx_lock);
-+		if (seq == cec->tx_seq && cec->tx_outstanding) {
++		if (seq == cec->tx_seq && outstanding) {
 +			cec->tx_status = tx_status;
 +			cec->tx_done = true;
 +			ret = IRQ_WAKE_THREAD;
@@ -229,7 +212,7 @@ index 8e44720..933ec34 100644
  	}
  
  	if (stat & CEC_STAT_EOM) {
-@@ -158,35 +242,92 @@ static irqreturn_t dw_hdmi_cec_hardirq(int irq, void *data)
+@@ -158,35 +228,148 @@ static irqreturn_t dw_hdmi_cec_hardirq(int irq, void *data)
  	return ret;
  }
  
@@ -245,44 +228,37 @@ index 8e44720..933ec34 100644
 -	if (cec->tx_done) {
 -		cec->tx_done = false;
 -		cec_transmit_attempt_done(adap, cec->tx_status);
--	}
--	if (cec->rx_done) {
--		struct cec_msg msg = {};
--		unsigned int len, i;
 +	if (!cec->rx_done)
 +		return;
- 
--		cec->rx_done = false;
++
 +	cec->rx_done = false;
- 
--		len = dw_hdmi_read(cec, HDMI_CEC_RX_CNT);
--		if (len > sizeof(msg.msg))
--			len = sizeof(msg.msg);
++
 +	len = dw_hdmi_read(cec, HDMI_CEC_RX_CNT);
 +	if (len > sizeof(msg.msg))
 +		len = sizeof(msg.msg);
- 
--		for (i = 0; i < len; i++)
--			msg.msg[i] = dw_hdmi_read(cec, HDMI_CEC_RX_DATA0 + i);
++
 +	for (i = 0; i < len; i++)
 +		msg.msg[i] = dw_hdmi_read(cec, HDMI_CEC_RX_DATA0 + i);
- 
--		dw_hdmi_write(cec, 0, HDMI_CEC_LOCK);
++
 +	dw_hdmi_write(cec, 0, HDMI_CEC_LOCK);
 +
 +	if (len) {
 +		msg.len = len;
 +		cec_received_msg(adap, &msg);
-+	}
+ 	}
+-	if (cec->rx_done) {
+-		struct cec_msg msg = {};
+-		unsigned int len, i;
 +}
-+
+ 
+-		cec->rx_done = false;
 +static void dw_hdmi_cec_try_launch_pending(struct dw_hdmi_cec *cec)
 +{
 +	unsigned long flags;
  
--		if (len) {
--			msg.len = len;
--			cec_received_msg(adap, &msg);
+-		len = dw_hdmi_read(cec, HDMI_CEC_RX_CNT);
+-		if (len > sizeof(msg.msg))
+-			len = sizeof(msg.msg);
 +	spin_lock_irqsave(&cec->tx_lock, flags);
 +	if (!cec->tx_pending || cec->tx_pending_seq != cec->tx_seq ||
 +	    (dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START)) {
@@ -294,18 +270,51 @@ index 8e44720..933ec34 100644
 +			     cec->tx_pending_ctrl);
 +	spin_unlock_irqrestore(&cec->tx_lock, flags);
 +}
+ 
+-		for (i = 0; i < len; i++)
+-			msg.msg[i] = dw_hdmi_read(cec, HDMI_CEC_RX_DATA0 + i);
++/*
++ * Wait for CEC_CTRL_START to clear, delivering RX between 1 ms slices.
++ * The longest frame is 16 bytes, about 170 bits on the wire; at the
++ * maximum bit period plus signal free time that is about 490 ms, so
++ * 1 s is ample and stays well under the core 2.1 s transmit timeout.
++ * Returns false if the attempt was superseded or the deadline passed.
++ */
++static bool dw_hdmi_cec_wait_tx_idle(struct dw_hdmi_cec *cec,
++				     unsigned int seq)
++{
++	ktime_t deadline = ktime_add_ms(ktime_get(), 1000);
 +
++	while (dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START) {
++		unsigned long flags;
++		bool superseded;
++
++		dw_hdmi_cec_deliver_rx(cec);
++		spin_lock_irqsave(&cec->tx_lock, flags);
++		superseded = seq != cec->tx_seq;
++		spin_unlock_irqrestore(&cec->tx_lock, flags);
++		if (superseded)
++			return false;
++		if (!ktime_before(ktime_get(), deadline)) {
++			dev_warn_ratelimited(&cec->adap->devnode.dev,
++					     "CEC transmitter still busy\n");
++			return false;
++		}
++		usleep_range(1000, 2000);
++	}
++	return true;
++}
+ 
+-		dw_hdmi_write(cec, 0, HDMI_CEC_LOCK);
 +static irqreturn_t dw_hdmi_cec_thread(int irq, void *data)
 +{
 +	struct cec_adapter *adap = data;
 +	struct dw_hdmi_cec *cec = cec_get_drvdata(adap);
 +	unsigned long flags;
 +	unsigned int status, seq;
-+	bool done, superseded = false, warned = false;
-+	ktime_t warn_at = ktime_add_ms(ktime_get(), 1000);
++	bool done, superseded;
 +
 +	dw_hdmi_cec_deliver_rx(cec);
-+	dw_hdmi_cec_try_launch_pending(cec);
 +
 +	spin_lock_irqsave(&cec->tx_lock, flags);
 +	done = cec->tx_done;
@@ -317,32 +326,61 @@ index 8e44720..933ec34 100644
 +	spin_unlock_irqrestore(&cec->tx_lock, flags);
 +
 +	if (done) {
-+		while (dw_hdmi_read(cec, HDMI_CEC_CTRL) & CEC_CTRL_START) {
-+			dw_hdmi_cec_deliver_rx(cec);
-+			spin_lock_irqsave(&cec->tx_lock, flags);
-+			superseded = seq != cec->tx_seq;
-+			spin_unlock_irqrestore(&cec->tx_lock, flags);
-+			if (superseded)
-+				break;
-+			if (!warned && !ktime_before(ktime_get(), warn_at)) {
-+				dev_warn_ratelimited(&adap->devnode.dev,
-+						     "CEC transmitter still busy\n");
-+				warned = true;
-+			}
-+			usleep_range(1000, 2000);
++		bool idle = dw_hdmi_cec_wait_tx_idle(cec, seq);
++
++		spin_lock_irqsave(&cec->tx_lock, flags);
++		superseded = seq != cec->tx_seq;
++		spin_unlock_irqrestore(&cec->tx_lock, flags);
++		if (!superseded)
++			cec_transmit_attempt_done_seq(adap,
++						      idle ? status :
++						      CEC_TX_STATUS_ERROR,
++						      seq);
++	}
+ 
+-		if (len) {
+-			msg.len = len;
+-			cec_received_msg(adap, &msg);
++	for (;;) {
++		unsigned int pending_seq;
++		bool pending, idle;
++
++		spin_lock_irqsave(&cec->tx_lock, flags);
++		pending = cec->tx_pending;
++		pending_seq = cec->tx_pending_seq;
++		superseded = pending_seq != cec->tx_seq;
++		spin_unlock_irqrestore(&cec->tx_lock, flags);
++		if (!pending || superseded)
++			break;
++
++		idle = dw_hdmi_cec_wait_tx_idle(cec, pending_seq);
++
++		spin_lock_irqsave(&cec->tx_lock, flags);
++		superseded = pending_seq != cec->tx_seq;
++		spin_unlock_irqrestore(&cec->tx_lock, flags);
++		if (superseded)
++			continue;
++		if (idle) {
++			dw_hdmi_cec_try_launch_pending(cec);
++			continue;
  		}
 +
-+		if (!superseded)
-+			cec_transmit_attempt_done_seq(adap, status, seq);
++		spin_lock_irqsave(&cec->tx_lock, flags);
++		if (cec->tx_pending &&
++		    cec->tx_pending_seq == pending_seq)
++			cec->tx_pending = false;
++		spin_unlock_irqrestore(&cec->tx_lock, flags);
++		cec_transmit_attempt_done_seq(adap, CEC_TX_STATUS_ERROR,
++					      pending_seq);
++		break;
  	}
 +
-+	dw_hdmi_cec_try_launch_pending(cec);
 +	dw_hdmi_cec_deliver_rx(cec);
 +
  	return IRQ_HANDLED;
  }
  
-@@ -276,6 +417,8 @@ static int dw_hdmi_cec_probe(struct platform_device *pdev)
+@@ -276,6 +459,8 @@ static int dw_hdmi_cec_probe(struct platform_device *pdev)
  	if (ret)
  		return ret;
  
