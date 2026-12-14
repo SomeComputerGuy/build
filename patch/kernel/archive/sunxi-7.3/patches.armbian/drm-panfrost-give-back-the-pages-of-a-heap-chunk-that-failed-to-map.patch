@@ -25,10 +25,10 @@ v4: test result added; no code change.
  1 file changed, 46 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 071d025..667b3f6 100644
+index 6b9477f..c02b5c8 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -602,6 +602,32 @@ out:
+@@ -600,6 +600,32 @@ out:
  
  #define NUM_FAULT_PAGES (SZ_2M / PAGE_SIZE)
  
@@ -61,7 +61,7 @@ index 071d025..667b3f6 100644
  static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  				       u64 addr)
  {
-@@ -610,7 +636,7 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -608,7 +634,7 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  	struct panfrost_gem_object *bo;
  	struct address_space *mapping;
  	struct drm_gem_object *obj;
@@ -70,7 +70,7 @@ index 071d025..667b3f6 100644
  	struct sg_table *sgt;
  	struct page **pages;
  
-@@ -669,17 +695,22 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -667,17 +693,22 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  	mapping = bo->base.base.filp->f_mapping;
  	mapping_set_unevictable(mapping);
  
@@ -94,7 +94,7 @@ index 071d025..667b3f6 100644
  		for (u32 i = 0; i < folio_nr_pages(folio) && pg < nr_pages; i++) {
  			if (pages[pg])
  				already_owned = true;
-@@ -691,14 +722,18 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -689,14 +720,18 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  		 * there's no valid reason for a folio range to be partially
  		 * populated.
  		 */
@@ -115,7 +115,7 @@ index 071d025..667b3f6 100644
  
  	ret = dma_map_sgtable(pfdev->base.dev, sgt, DMA_BIDIRECTIONAL, 0);
  	if (ret)
-@@ -725,6 +760,13 @@ err_mmu_map_sg:
+@@ -723,6 +758,13 @@ err_mmu_map_sg:
  	dma_unmap_sgtable(pfdev->base.dev, sgt, DMA_BIDIRECTIONAL, 0);
  err_map:
  	sg_free_table(sgt);

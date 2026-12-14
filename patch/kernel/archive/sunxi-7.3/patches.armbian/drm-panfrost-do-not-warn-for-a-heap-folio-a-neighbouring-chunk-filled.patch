@@ -27,10 +27,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 6 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index c9ade97..9b7591b 100644
+index c02b5c8..0397299 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -715,11 +715,13 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
+@@ -716,11 +716,13 @@ static int panfrost_mmu_map_fault_addr(struct panfrost_device *pfdev, int as,
  			pages[pg++] = folio_page(folio, i);
  		}
  

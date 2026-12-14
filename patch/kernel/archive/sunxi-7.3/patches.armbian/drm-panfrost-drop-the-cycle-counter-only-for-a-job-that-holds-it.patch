@@ -22,7 +22,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 15 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index aeb3497..d958b4d 100644
+index ad51e1e..9625151 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -158,6 +158,14 @@ panfrost_get_job_chain_flag(const struct panfrost_job *job)
@@ -62,7 +62,7 @@ index aeb3497..d958b4d 100644
  
  		if (job->is_profiled) {
  			job->start_time = ktime_get();
-@@ -746,9 +755,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -751,9 +760,7 @@ panfrost_reset(struct panfrost_device *pfdev,
  			pfdev->jobs[i][pfdev->jobs[i][0] ? 1 : 0] = evicted[i];
  
  		for (j = 0; j < ARRAY_SIZE(pfdev->jobs[0]) && pfdev->jobs[i][j]; j++) {

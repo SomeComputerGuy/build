@@ -27,10 +27,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 11 insertions(+)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
-index d0a23c5..78dc3a3 100644
+index 6318d5f..0e70cb2 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_device.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_device.c
-@@ -451,6 +451,8 @@ static int panfrost_device_runtime_resume(struct device *dev)
+@@ -454,6 +454,8 @@ static int panfrost_device_runtime_resume(struct device *dev)
  			goto err_bus_ace_clk;
  	}
  
@@ -40,7 +40,7 @@ index d0a23c5..78dc3a3 100644
  	panfrost_devfreq_resume(pfdev);
  
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index a3c90c5..b2735cd 100644
+index 774060d..e11fa63 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -808,7 +808,16 @@ static void panfrost_reset_work(struct work_struct *work)

@@ -20,10 +20,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 4a3162c..6cd1678 100644
+index faa6264..eaf94d4 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -571,7 +571,13 @@ found_mmu:
+@@ -576,7 +576,13 @@ found_mmu:
  		    offset < (node->start + node->size)) {
  			mapping = drm_mm_node_to_panfrost_mapping(node);
  

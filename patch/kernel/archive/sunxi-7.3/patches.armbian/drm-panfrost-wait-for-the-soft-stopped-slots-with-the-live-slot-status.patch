@@ -20,14 +20,14 @@ return NULL for an empty slot (a WARN, not an Oops).
 Fixes: 030761e097b4 ("drm/panfrost: Queue jobs on the hardware")
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 34 ++++++++++---------------
+ drivers/gpu/drm/panfrost/panfrost_job.c | 34 +++++++++++++--------------------
  1 file changed, 13 insertions(+), 21 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 6e037b56a..65681a1ce 100644
+index 1d6ee13..8a6811b 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -173,7 +173,8 @@ panfrost_dequeue_job(struct panfrost_device *pfdev, int slot)
+@@ -171,7 +171,8 @@ panfrost_dequeue_job(struct panfrost_device *pfdev, int slot)
  {
  	struct panfrost_job *job = pfdev->jobs[slot][0];
  
@@ -37,7 +37,7 @@ index 6e037b56a..65681a1ce 100644
  
  	if (job->is_profiled && job->engine_usage) {
  		job->engine_usage->elapsed_ns[slot] +=
-@@ -648,25 +649,18 @@ static void panfrost_jm_handle_irqs(struct panfrost_device *pfdev)
+@@ -656,25 +657,18 @@ static void panfrost_jm_handle_irqs(struct panfrost_device *pfdev)
  	}
  }
  
@@ -71,7 +71,7 @@ index 6e037b56a..65681a1ce 100644
  }
  
  static void
-@@ -674,9 +668,8 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -682,9 +676,8 @@ panfrost_reset(struct panfrost_device *pfdev,
  	       struct drm_sched_job *bad)
  {
  	struct panfrost_job *evicted[NUM_JOB_SLOTS] = {};
@@ -82,7 +82,7 @@ index 6e037b56a..65681a1ce 100644
  	int ret;
  
  	if (!atomic_read(&pfdev->reset.pending))
-@@ -726,9 +719,8 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -741,9 +734,8 @@ panfrost_reset(struct panfrost_device *pfdev,
  	spin_unlock(&pfdev->js->job_lock);
  
  	/* Wait at most 10ms for soft-stops to complete */

@@ -7,8 +7,10 @@ Subject: [PATCH 10/17] drm/panfrost: Don't cancel a job that completed during
 A job that completes while panfrost_reset() has the schedulers stopped
 gets its done fence signalled and its jc cleared, so panfrost_job_run()
 returns NULL on resubmit and drm_sched_start() cancels it with
--ECANCELED. Return its done fence instead, so that it completes with its
-own status. Depends on the previous patch. Not reproduced.
+-ECANCELED. Return its done fence instead if it is signalled, so that it
+completes with its own status. A job cancelled in _NEXT also has jc
+cleared but an unsignalled fence; it falls through and is cancelled
+as before. Depends on the previous patch. Not reproduced.
 
 Fixes: 03877d621db0 ("drm/scheduler: mark jobs without fence as canceled")
 Cc: stable@vger.kernel.org
@@ -16,31 +18,33 @@ Reported-by: Sashiko <sashiko-bot@kernel.org>
 Closes: https://lore.kernel.org/all/sashiko-outbox-206581@kernel.org/
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 9 ++++++---
- 1 file changed, 6 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 6dfbc33..4293eae 100644
+index a5207c9..ad51e1e 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -407,11 +407,14 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
+@@ -407,9 +407,17 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
  	if (unlikely(job->base.s_fence->finished.error))
  		return NULL;
  
 -	/* Nothing to execute: can happen if the job has finished while
 -	 * we were resetting the GPU.
-+	/* Nothing to execute: the job has finished (or failed) on the GPU
-+	 * while we were resetting it, after drm_sched_stop() had detached the
-+	 * scheduler from its done fence. Hand that fence back, so that the job
-+	 * completes with the status the GPU gave it: with no fence,
-+	 * drm_sched_start() would complete it as cancelled.
++	/* jc is cleared when a job finishes during a reset (after
++	 * drm_sched_stop() detached this fence) and when a job is cancelled
++	 * in _NEXT by panfrost_jm_ctx_destroy(). Only the finished job has
++	 * a signalled fence; hand it back so its status is kept instead of
++	 * a cancellation. The cancelled job falls through below.
  	 */
- 	if (!job->jc)
--		return NULL;
++	if (!job->jc && job->done_fence &&
++	    dma_fence_is_signaled(job->done_fence))
 +		return dma_fence_get(job->done_fence);
++
++	/* Cancelled in _NEXT: it never ran. */
+ 	if (!job->jc)
+ 		return NULL;
  
- 	fence = panfrost_fence_create(pfdev, slot);
- 	if (IS_ERR(fence))
 -- 
 2.55.0
 

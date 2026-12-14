@@ -29,10 +29,10 @@ v4: new (Sashiko on v3 08/14 and 13/14).
  1 file changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 74cc3dd02..ebdf16968 100644
+index 4fbe1d3..b74f758 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -455,9 +455,11 @@ void panfrost_jm_enable_interrupts(struct panfrost_device *pfdev)
+@@ -463,9 +463,11 @@ void panfrost_jm_enable_interrupts(struct panfrost_device *pfdev)
  
  void panfrost_jm_suspend_irq(struct panfrost_device *pfdev)
  {
@@ -45,7 +45,7 @@ index 74cc3dd02..ebdf16968 100644
  	synchronize_irq(pfdev->js->irq);
  }
  
-@@ -696,8 +698,7 @@ panfrost_reset(struct panfrost_device *pfdev,
+@@ -707,8 +709,7 @@ panfrost_reset(struct panfrost_device *pfdev,
  	/* Mask job interrupts and synchronize to make sure we won't be
  	 * interrupted during our reset.
  	 */
@@ -55,7 +55,7 @@ index 74cc3dd02..ebdf16968 100644
  
  	spin_lock(&pfdev->js->job_lock);
  	for (i = 0; i < NUM_JOB_SLOTS; i++) {
-@@ -860,8 +861,10 @@ static irqreturn_t panfrost_jm_irq_handler_thread(int irq, void *data)
+@@ -887,8 +888,10 @@ static irqreturn_t panfrost_jm_irq_handler_thread(int irq, void *data)
  	panfrost_jm_handle_irqs(pfdev);
  
  	/* Enable interrupts only if we're not about to get suspended */

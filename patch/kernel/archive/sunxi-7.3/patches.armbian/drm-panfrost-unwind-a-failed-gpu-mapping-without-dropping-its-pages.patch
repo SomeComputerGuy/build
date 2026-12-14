@@ -21,11 +21,11 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 v4: test result added; no code change.
 ---
- drivers/gpu/drm/panfrost/panfrost_mmu.c | 21 ++++++++++++++-------
- 1 file changed, 14 insertions(+), 7 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index 971552c..071d025 100644
+index 971552c..6b9477f 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
 @@ -442,8 +442,10 @@ static int mmu_map_sg(struct panfrost_device *pfdev, struct panfrost_mmu *mmu,
@@ -52,15 +52,13 @@ index 971552c..071d025 100644
  	return ret;
  }
  
-@@ -483,18 +488,20 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
+@@ -483,18 +488,18 @@ int panfrost_mmu_map(struct panfrost_gem_mapping *mapping)
  	if (IS_ERR(sgt))
  		return PTR_ERR(sgt);
  
 +	/*
-+	 * On failure keep the pages: the sg table cached in the shmem object
-+	 * owns the only page reference drm_gem_shmem_get_pages_sgt() took,
-+	 * and the object frees both. Dropping it here (without the reservation
-+	 * lock) released pages that shmem->sgt still maps.
++	 * On failure keep the pages: shmem->sgt owns the page reference
++	 * taken for it, and the object frees both.
 +	 */
  	ret = mmu_map_sg(pfdev, mapping->mmu, mapping->mmnode.start << PAGE_SHIFT,
  			 prot, sgt);

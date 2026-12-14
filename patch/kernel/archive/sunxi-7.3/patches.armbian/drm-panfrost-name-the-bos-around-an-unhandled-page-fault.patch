@@ -22,13 +22,13 @@ example, a fault in a hole between two BOs prints both neighbours
 Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
  drivers/gpu/drm/panfrost/panfrost_mmu.c | 146 +++++++++++++++++++++++++++-----
- 1 file changed, 124 insertions(+), 22 deletions(-)
+ 1 file changed, 125 insertions(+), 21 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-index f03addf..943dbc8 100644
+index c3a2cca..b4bb6a8 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
-@@ -559,6 +559,20 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
+@@ -557,6 +557,20 @@ static const struct iommu_flush_ops mmu_tlb_ops = {
  	.tlb_flush_walk = mmu_tlb_flush_walk,
  };
  
@@ -49,7 +49,7 @@ index f03addf..943dbc8 100644
  static struct panfrost_gem_mapping *
  addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
  {
-@@ -568,36 +582,117 @@ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
+@@ -566,36 +580,118 @@ addr_to_mapping(struct panfrost_device *pfdev, int as, u64 addr)
  	struct panfrost_mmu *mmu;
  
  	spin_lock(&pfdev->as_lock);
@@ -85,6 +85,8 @@ index f03addf..943dbc8 100644
  
 -found_mmu:
 +#define PANFROST_FAULT_LABEL_LEN 128
+ 
+-	spin_lock(&mmu->mm_lock);
 +static void panfrost_mmu_print_fault_bo(struct panfrost_device *pfdev,
 +					struct panfrost_gem_mapping *m,
 +					u64 addr, const char *where)
@@ -106,7 +108,6 @@ index f03addf..943dbc8 100644
 +	mutex_unlock(&bo->label.lock);
 +}
  
--	spin_lock(&mmu->mm_lock);
 +static void panfrost_mmu_report_fault_bos(struct panfrost_device *pfdev,
 +					  struct panfrost_mmu *mmu,
 +					  int as, u64 addr)
@@ -115,7 +116,7 @@ index f03addf..943dbc8 100644
 +	struct drm_mm_node *node, *below_node = NULL, *above_node = NULL;
 +	u64 offset = addr >> PAGE_SHIFT;
 +	bool inside = false, any = false;
- 
++
 +	if (!mmu) {
 +		dev_err(pfdev->base.dev, "fault bo: no context holds AS%d\n", as);
 +		return;
@@ -140,7 +141,7 @@ index f03addf..943dbc8 100644
  			break;
  		}
 +		below_node = node;
-+		}
++	}
 +	/* Take the references here, stepping outwards past mappings
 +	 * that are being freed, so the neighbours printed are live.
 +	 */
@@ -188,7 +189,7 @@ index f03addf..943dbc8 100644
  }
  
  #define NUM_FAULT_PAGES (SZ_2M / PAGE_SIZE)
-@@ -946,6 +1041,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -944,6 +1040,7 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  		u32 as = ffs(status | (status >> 16)) - 1;
  		u32 mask = BIT(as) | BIT(as + 16);
  		u64 addr;
@@ -196,15 +197,7 @@ index f03addf..943dbc8 100644
  		u32 fault_status;
  		u32 exception_type;
  		u32 access_type;
-@@ -984,7 +1080,6 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
- 				exception_type, panfrost_exception_name(exception_type),
- 				access_type, access_type_name(pfdev, fault_status),
- 				source_id);
--
- 			spin_lock(&pfdev->as_lock);
- 			/* Ignore MMU interrupts on this AS until it's been
- 			 * re-enabled.
-@@ -993,7 +1088,14 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
+@@ -991,7 +1088,14 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
  
  			/* Disable the MMU to kill jobs on this AS. */
  			panfrost_mmu_disable(pfdev, as);
