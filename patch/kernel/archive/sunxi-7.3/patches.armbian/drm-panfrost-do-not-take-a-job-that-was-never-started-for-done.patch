@@ -25,7 +25,7 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index f484c69..0a3338f 100644
+index 8edb0b4..9f9bae5 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -259,6 +259,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
@@ -44,7 +44,7 @@ index f484c69..0a3338f 100644
  		job_write(pfdev, JS_COMMAND_NEXT(js), JS_COMMAND_START);
  		dev_dbg(pfdev->base.dev,
  			"JS: Submitting atom %p to js[%d][%d] with head=0x%llx AS %d",
-@@ -592,7 +594,8 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
+@@ -590,7 +592,8 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
  
  		if (failed[j]) {
  			panfrost_job_handle_err(pfdev, failed[j], j);
@@ -54,7 +54,7 @@ index f484c69..0a3338f 100644
  			/* When the current job doesn't fail, the JM dequeues
  			 * the next job without waiting for an ACK, this means
  			 * we can have 2 jobs dequeued and only catch the
-@@ -600,8 +603,12 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
+@@ -598,8 +601,12 @@ static void panfrost_jm_handle_irq(struct panfrost_device *pfdev, u32 status)
  			 * are inactive, but one job remains in pfdev->jobs[j],
  			 * consider it done. Of course that doesn't apply if a
  			 * failure happened since we cancelled execution of the

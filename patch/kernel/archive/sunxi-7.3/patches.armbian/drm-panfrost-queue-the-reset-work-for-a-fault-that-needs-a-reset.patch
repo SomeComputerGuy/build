@@ -25,10 +25,10 @@ fault needs a reset (HW_ISSUE_TTRX_3076 only).
  1 file changed, 2 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 2d5a09c..5a188e5 100644
+index 54316d5..21312e5 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -518,10 +518,8 @@ static void panfrost_job_handle_err(struct panfrost_device *pfdev,
+@@ -516,10 +516,8 @@ static void panfrost_job_handle_err(struct panfrost_device *pfdev,
  
  	pm_runtime_put_autosuspend(pfdev->base.dev);
  

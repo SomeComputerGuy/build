@@ -5,9 +5,9 @@ Subject: [PATCH] drm/panfrost: Don't cancel a job that completed during a reset
 
 A job that completes during panfrost_reset() has its jc cleared, so
 drm_sched_start() cancels it. Return its done fence instead if it is
-signalled. A job cancelled in _NEXT also has jc cleared but an
-unsignalled fence; it falls through and is cancelled as before.
-Depends on the previous patch. Not reproduced.
+signalled. A job cancelled in _NEXT also has jc cleared; its fence is
+unsignalled or signalled -ECANCELED, and either way it completes
+cancelled as before. Depends on the previous patch. Not reproduced.
 
 Fixes: 03877d621db0 ("drm/scheduler: mark jobs without fence as canceled")
 Cc: stable@vger.kernel.org
@@ -17,22 +17,20 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
 ---
 v4: shorter commit message.
 ---
- drivers/gpu/drm/panfrost/panfrost_job.c | 14 +++++++++++---
- 1 file changed, 11 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/panfrost/panfrost_job.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 987e532..7366c01 100644
+index 987e532..7aac2ba 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -401,15 +401,23 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
+@@ -401,15 +401,21 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
  	struct dma_fence *fence = NULL;
  	int ret;
  
 +	/* jc is cleared when a job finishes during a reset (after
-+	 * drm_sched_stop() detached this fence) and when a job is cancelled
-+	 * in _NEXT by panfrost_jm_ctx_destroy(). Only the finished job has
-+	 * a signalled fence; hand it back so its status is kept instead of
-+	 * a cancellation. The cancelled job falls through below.
++	 * drm_sched_stop() detached this fence) and when a job is
++	 * cancelled in _NEXT by panfrost_jm_ctx_destroy().
 +	 */
 +	if (!job->jc && job->done_fence &&
 +	    dma_fence_is_signaled(job->done_fence))

@@ -26,10 +26,10 @@ Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
  2 files changed, 11 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 3edf649..61b31c5 100644
+index ac5a7eb..cf6fd9d 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
-@@ -1005,13 +1005,18 @@ void panfrost_jm_fini(struct panfrost_device *pfdev)
+@@ -1003,13 +1003,18 @@ void panfrost_jm_fini(struct panfrost_device *pfdev)
  	struct panfrost_job_slot *js = pfdev->js;
  	int j;
  

@@ -32,7 +32,7 @@ runs pass with the change.
  1 file changed, 19 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
-index 5a188e5..32bc721 100644
+index 21312e5..bb8f281 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_job.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_job.c
 @@ -212,6 +212,7 @@ static int panfrost_job_hw_submit(struct panfrost_job *job, int js)
